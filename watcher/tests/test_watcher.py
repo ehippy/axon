@@ -567,7 +567,8 @@ class WatcherTests(unittest.TestCase):
 
     def test_long_turn_is_summarized_as_it_goes_and_a_new_turn_clears_the_line(self):
         requests = self.model(self.says('Reading'), self.says('Testing'), self.says('Done'))
-        self.clock.now -= 600  # the protocol refuses times ahead of the real clock
+        # In the past: the protocol refuses times ahead of the real clock. Whole: lines round to microseconds.
+        self.clock.now = int(self.clock.now) - 600
         path, watcher = self.claude_file(), self.watcher()
         self.append(path, self.prompt('fix the parser in this repo'), self.tool_use('Read'))
         self.settle(watcher)
