@@ -73,8 +73,8 @@ class Hermes:
 
     def describe(self, db, ids):
         # Hermes keeps titles unique by appending an id; that part says nothing on a board.
-        return {row[0]: {'cwd': row[1], 'title': re.sub(r' · [0-9a-f]{8,}$', '', row[2] or '') or sources.opening(row[9]),
-                         'origin': row[10], 'created': row[3], 'ended': row[4],
+        return {row[0]: {'cwd': row[1], 'title': re.sub(r' · [0-9a-f]{8,}$', '', row[2] or ''),
+                         'opening': sources.opening(row[9]), 'origin': row[10], 'created': row[3], 'ended': row[4],
                          'tokens': {'input': row[5] + row[6] + row[7], 'cached': row[6], 'output': row[8]}}
                 for row in db.execute(
                     """SELECT id, cwd, title, started_at, ended_at, COALESCE(input_tokens,0), COALESCE(cache_read_tokens,0),

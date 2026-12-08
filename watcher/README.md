@@ -28,13 +28,37 @@ live outside the transcript: Codex thread names (`~/.codex/session_index.jsonl`)
 Claude desktop app's session titles (`claude-code-sessions/` in its data folder, where
 only the session id and title are used). A session with no title goes by the opening words
 of its first prompt: one line, at most 80 characters. Anything that looks like a secret is
-masked in every title first; that is a best effort. No other prompt text is kept or sent. Replies, thinking, tool arguments and
-tool output are skipped. The Hermes and OpenCode databases are opened read-only, and only
+masked in every title first; that is a best effort. No other prompt text is kept or sent, unless you turn on [summaries](#summaries). Replies, thinking,
+tool arguments and tool output are skipped. The Hermes and OpenCode databases are opened read-only, and only
 when they changed; the queries select the same kind of fields. Project and branch come from the folder's git checkout, as
 with hooks. A session outside a checkout shows its folder's name, or for a Hermes
 chat where it came from. Set `AXON_WATCH_TITLES=app` to send only titles the apps made, never
 prompt words, or `0` to keep all titles on the host. The opt-in
 dashboard chat (`AXON_TRANSCRIPT=claude`) works as before.
+
+## Summaries
+
+Off by default. Point the watcher at an OpenAI-compatible endpoint and it keeps one line on
+what each live session is doing or waiting for, and titles the sessions their app left
+untitled. In `~/.config/axon/env`:
+
+```sh
+AXON_SUMMARY_URL=http://gateway.example:4000/v1   # /chat/completions is added
+AXON_SUMMARY_MODEL=small-fast-model
+AXON_SUMMARY_KEY_FILE=~/.config/axon/summary-key  # only if the endpoint wants a key; mode 0600
+```
+
+Restart the service after changing them. A session is summarized when its turn ends, and
+during a long turn after 20 seconds and then every 2 minutes, if anything happened.
+
+**What leaves the host.** The endpoint gets up to about 6,000 characters of the session's
+newest prompts and replies, with the names of the tools used. Never thinking, tool arguments or
+tool output. Anything that looks like a secret is masked first; that is a best effort, so use an
+endpoint you would trust with the conversation. Axon gets only the line and the title, masked
+again. Titles the app made are kept, and `AXON_WATCH_TITLES=app` or `0` also turns off made ones.
+
+A slow or failing model never delays a report: requests run one at a time in the background, a
+failure is logged once, and the next try comes a minute later.
 
 ## Compared with the plugins
 

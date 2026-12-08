@@ -2,7 +2,9 @@
 
 Read from each line: its type, session id, cwd, branch, timestamp, tool names, a turn's
 stop reason, and the session's title. A session without a title is named by the opening words
-of its first prompt, with secrets masked (see opening()); no other prompt text is kept or sent. Replies, thinking, tool arguments and tool output are passed over.
+of its first prompt, with secrets masked (see opening()); no other prompt text is kept or sent.
+Replies, thinking, tool arguments and tool output are passed over. (summary.py, off by default,
+reads prompts and replies for a model of your choice.)
 
 A parser takes one decoded line and the file's state dict, updates the state, and returns
 a list of (kind, patch, at) signals. The watcher decides which of them are fresh enough to
@@ -144,14 +146,16 @@ def when(line, state):
 def user_turn(state, at, text=''):
     first = state.get('from_start') and not state.get('started')
     state['started'] = True
-    state['turn'] = 'working'
+    state['turn'], state['turned_at'] = 'working', at
     patch = {'state': 'working', 'activity': 'working', 'user_turn': True}
+    if state.pop('status', None):
+        patch['step'] = ''  # a summary of the turn before
     if state.get('branch'):
         patch['branch'] = state['branch'][:200]
     if first and state.get('title') and titles_enabled():
         patch['goal'] = state['title']  # start clears the goal; keep a title that came first
     # Untitled so far: go by the first prompt, or the first that is more than a "go on".
-    if not state.get('title') and len(state.get('opening', '').split()) < 4 and (words := opening(text)):
+    if not (state.get('title') or state.get('made_title')) and len(state.get('opening', '').split()) < 4 and (words := opening(text)):
         patch['goal'] = state['opening'] = words
     return [('start' if first else 'progress', patch, at)]
 

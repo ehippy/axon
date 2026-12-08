@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -7,17 +8,20 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 for package in ('watcher', 'packages/python/axon_reporter', 'packages/python/axon_protocol'):
     sys.path.insert(0, str(ROOT / package))
-from axon_watcher import watch
+from axon_watcher import summary, watch
 
 CLAUDE_ID = '11111111-2222-3333-4444-555555555555'
 CODEX_ID = '019a0000-1111-7222-8333-944444444444'
 SECRET = 'sk-ant-THISISAPROMPTSECRET1234567890'
+
+SUMMARY = ('AXON_SUMMARY_URL', 'AXON_SUMMARY_MODEL', 'AXON_SUMMARY_KEY_FILE')
 
 
 def iso(at):
@@ -43,10 +47,10 @@ class WatcherTests(unittest.TestCase):
                'AXON_WATCH_AGENTS': 'claude,codex', 'AXON_CLAUDE_DESKTOP_HOME': str(self.root / 'desktop'),
                'HERMES_HOME': str(self.root / 'hermes'), 'XDG_DATA_HOME': str(self.root / 'data'),
                'PI_CODING_AGENT_DIR': str(self.root / 'pi')}
-        for key in list(env) + ['AXON_SOURCE', 'AXON_MACHINE', 'AXON_TRANSCRIPT', 'AXON_WATCH_TITLES']:
+        for key in list(env) + ['AXON_SOURCE', 'AXON_MACHINE', 'AXON_TRANSCRIPT', 'AXON_WATCH_TITLES', *SUMMARY]:
             self.addCleanup(self.restore, key, os.environ.get(key))
         os.environ.update(env)
-        for key in ('AXON_SOURCE', 'AXON_MACHINE', 'AXON_TRANSCRIPT', 'AXON_WATCH_TITLES'):
+        for key in ('AXON_SOURCE', 'AXON_MACHINE', 'AXON_TRANSCRIPT', 'AXON_WATCH_TITLES', *SUMMARY):
             os.environ.pop(key, None)
         self.project = self.root / 'project'
         self.project.mkdir()
@@ -493,6 +497,191 @@ class WatcherTests(unittest.TestCase):
         settings.write_text(json.dumps({'hooks': {'Stop': [{'hooks': [{'command':
                             'python3 /home/me/.local/share/axon/plugins/claude/hooks/run.py'}]}]}}))
         self.assertEqual(watch.plugin_hooks_present(), ['claude'])
+
+    # -- summaries ---------------------------------------------------------------------------
+
+    def model(self, *answers):
+        """An endpoint that gives these answers in turn (the last one repeats); returns the requests it got."""
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(handler):
+                body = json.loads(handler.rfile.read(int(handler.headers['Content-Length'])))
+                requests.append((handler.path, handler.headers.get('Authorization'), body))
+                answer = answers[min(len(requests), len(answers)) - 1]
+                code, text = answer if isinstance(answer, tuple) else (200, answer)
+                out = json.dumps({'choices': [{'message': {'content': text}}]}).encode()
+                handler.send_response(code)
+                handler.send_header('Content-Length', str(len(out)))
+                handler.end_headers()
+                handler.wfile.write(out)
+
+            def log_message(self, *_):
+                pass
+
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        os.environ.update(AXON_SUMMARY_URL='http://127.0.0.1:%d/v1/' % server.server_port, AXON_SUMMARY_MODEL='small')
+        return requests
+
+    def settle(self, watcher):
+        """One pass that asks, the answer, and one that reports it."""
+        watcher.once()
+        watcher.summarizer.jobs.join()
+        watcher.once()
+
+    @staticmethod
+    def says(status, title=''):
+        return 'Sure:\n' + json.dumps({'status': status, 'title': title})
+
+    def described(self):
+        return [(e['kind'], k, e['data'][k]) for e in self.events() for k in ('step', 'goal') if k in e['data']]
+
+    def test_no_endpoint_no_summaries(self):
+        self.assertIsNone(self.watcher().summarizer)
+        os.environ['AXON_SUMMARY_URL'] = 'http://127.0.0.1:9/v1'  # a model has to be named too
+        self.assertIsNone(self.watcher().summarizer)
+
+    def test_summary_names_and_describes_a_waiting_session(self):
+        requests = self.model(self.says('Parser fixed, password is hunter2.', 'Parser fix'))
+        key = self.root / 'key'
+        key.write_text('abc\n')
+        os.environ['AXON_SUMMARY_KEY_FILE'] = str(key)
+        self.append(self.claude_file(), self.prompt('fix the parser with ' + SECRET), self.tool_use('Bash'),
+                    self.tool_use('Bash'), self.reply())
+        watcher = self.watcher()
+        self.settle(watcher)
+        self.settle(watcher)
+        (path, auth, body), = requests  # asked once: nothing happened since
+        self.assertEqual((path, auth, body['model']), ('/v1/chat/completions', 'Bearer abc', 'small'))
+        sent = json.dumps(body)
+        self.assertIn('fix the parser with [redacted]', sent)
+        self.assertIn('TOOLS USED: Bash x2', sent)
+        self.assertNotIn('sk-ant', sent)  # in the prompt, the reply and the tool's arguments
+        self.assertEqual(self.described()[1:], [('heartbeat', 'step', 'Parser fixed, password is [redacted]'),
+                                                ('progress', 'goal', 'Parser fix')])
+        waiting = next(e for e in self.events() if e['kind'] == 'waiting')
+        self.assertEqual(self.events()[-1]['at'], waiting['at'])  # not activity
+
+    def test_long_turn_is_summarized_as_it_goes_and_a_new_turn_clears_the_line(self):
+        requests = self.model(self.says('Reading'), self.says('Testing'), self.says('Done'))
+        self.clock.now -= 600  # the protocol refuses times ahead of the real clock
+        path, watcher = self.claude_file(), self.watcher()
+        self.append(path, self.prompt('fix the parser in this repo'), self.tool_use('Read'))
+        self.settle(watcher)
+        self.assertEqual(requests, [])  # too early to say
+        self.clock.now += watch.SUMMARY_FIRST
+        self.settle(watcher)
+        self.clock.now += watch.SUMMARY_EVERY - 1
+        self.append(path, self.tool_use('Bash', self.clock.now - 60))
+        self.settle(watcher)
+        self.assertEqual(len(requests), 1)
+        self.clock.now += 1
+        self.settle(watcher)
+        self.append(path, self.reply(self.clock.now - 30))
+        self.settle(watcher)
+        self.append(path, self.prompt('and the lexer', self.clock.now - 20))
+        watcher.once()
+        self.assertEqual([v for _, k, v in self.described() if k == 'step'], ['Reading', 'Testing', 'Done', ''])
+
+    def test_an_open_session_gets_a_line_however_long_it_waits(self):
+        self.clock.now -= 2 * watch.STALE
+        self.append(self.claude_file(), self.prompt('fix the parser in this repo'), self.reply())
+        self.open_claude.add(CLAUDE_ID)
+        self.watcher().once()  # before a model was configured
+        requests = self.model(self.says('Parser fixed'))
+        self.clock.now += 2 * watch.STALE - 5
+        self.settle(self.watcher())
+        self.assertEqual(len(requests), 1)
+        self.assertIn(('heartbeat', 'step', 'Parser fixed'), self.described())
+
+    def test_an_answer_about_an_earlier_turn_is_dropped(self):
+        self.model(self.says('Old news', 'Old'))
+        path, watcher = self.claude_file(), self.watcher()
+        self.append(path, self.prompt('fix the parser in this repo', self.clock.now - 9), self.reply(self.clock.now - 8))
+        watcher.once()
+        watcher.summarizer.jobs.join()
+        self.append(path, self.prompt('next'))
+        watcher.once()
+        self.assertNotIn('Old', json.dumps(self.events()))
+
+    def test_app_titles_win_over_made_ones(self):
+        self.model(self.says('Parser fixed', 'Made up'))
+        self.append(self.claude_file(), self.prompt('fix it'), json.dumps({'type': 'ai-title', 'aiTitle': 'Real title'}) + '\n', self.reply())
+        self.settle(self.watcher())
+        self.assertEqual([v for _, k, v in self.described()], ['fix it', 'Real title', 'Parser fixed'])
+
+    def test_a_failing_model_never_stops_reports_and_is_retried_later(self):
+        requests = self.model((500, ''), 'no json here', self.says('Parser fixed'))
+        path, watcher = self.claude_file(), self.watcher()
+        self.append(path, self.prompt('fix the parser in this repo'), self.reply())
+        self.settle(watcher)
+        self.settle(watcher)
+        self.assertEqual(len(requests), 1)  # left alone for a while
+        self.clock.now += watch.SUMMARY_RETRY
+        self.settle(watcher)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(self.kinds(), ['start', 'waiting'])
+        self.clock.now += watch.SUMMARY_RETRY
+        self.settle(watcher)
+        self.assertEqual(self.described()[-1], ('heartbeat', 'step', 'Parser fixed'))
+
+    def test_endpoint_without_the_thinking_switch(self):
+        requests = self.model((400, ''), '<think>{hm}</think>' + self.says('Parser fixed'))
+        self.append(self.claude_file(), self.prompt('fix the parser in this repo'), self.reply())
+        self.settle(self.watcher())
+        self.assertEqual(['chat_template_kwargs' in body for _, _, body in requests], [True, False])
+        self.assertEqual(self.described()[-1], ('heartbeat', 'step', 'Parser fixed'))
+
+    def test_context_keeps_the_newest_words_within_bounds(self):
+        found = [('user', 'first')] + [('assistant', '%d ' % i + 'word ' * 400) for i in range(20)] + [('tool', 'Bash'), ('user', 'last')]
+        text = summary.context(found)
+        self.assertTrue(text.endswith('TOOLS USED: Bash\n\nOWNER: last'))
+        self.assertNotIn('first', text)
+        self.assertLess(len(text), summary.CONTEXT + 500)
+        self.assertEqual(summary.context([('tool', 'Bash')]), '')
+
+    def test_entries_of_codex_and_pi(self):
+        def item(kind, **payload):
+            return {'type': kind, 'payload': payload}
+        lines = [item('response_item', type='message', role='user', content=[{'type': 'input_text', 'text': 'injected'}]),
+                 item('event_msg', type='item_completed', item={'type': 'UserMessage', 'content': [{'type': 'text', 'text': 'go'}]}),
+                 item('response_item', type='reasoning', content='hidden'),
+                 item('response_item', type='function_call', name='shell', arguments='hidden'),
+                 item('response_item', type='message', role='assistant', content=[{'type': 'output_text', 'text': 'done'}])]
+        self.assertEqual([e for line in lines for e in summary.codex_entries(line)],
+                         [('user', 'go'), ('tool', 'shell'), ('assistant', 'done')])
+        line = {'type': 'message', 'message': {'role': 'assistant', 'content': [
+            {'type': 'thinking', 'thinking': 'hidden'}, {'type': 'text', 'text': 'look'}, {'type': 'toolCall', 'name': 'bash', 'arguments': {}}]}}
+        self.assertEqual(list(summary.pi_entries(line)), [('assistant', 'look'), ('tool', 'bash')])
+
+    def test_entries_of_databases(self):
+        db = self.database('hermes', 'hermes', 'state.db')
+        db.execute('CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, display_kind TEXT)')
+        call = json.dumps([{'function': {'name': 'terminal', 'arguments': 'hidden'}}])
+        db.executemany('INSERT INTO messages(session_id,role,content,tool_calls,display_kind) VALUES(?,?,?,?,?)', [
+            ('h1', 'user', 'go', None, None), ('h1', 'user', 'hidden', None, 'notice'), ('h1', 'assistant', '', call, None),
+            ('h1', 'tool', 'hidden', None, None), ('other', 'user', 'hidden', None, None), ('h1', 'assistant', 'done', None, None)])
+        self.assertEqual(summary.entries('hermes', str(self.root / 'hermes/state.db') + '#h1', 'h1'),
+                         [('user', 'go'), ('assistant', ''), ('tool', 'terminal'), ('assistant', 'done')])
+        db, _ = self.opencode('session_v2')
+        key = str(self.root / 'data/opencode/opencode.db') + '#o1'
+        parts = [{'type': 'reasoning', 'text': 'hidden'}, {'type': 'text', 'text': 'look'}, {'type': 'tool', 'name': 'shell', 'state': {'output': 'hidden'}}]
+        want = [('user', 'go'), ('assistant', 'look'), ('tool', 'shell')]
+        db.execute('CREATE TABLE session_message(session_id TEXT, type TEXT, seq INT, data TEXT)')
+        db.execute('INSERT INTO session_message VALUES(?,?,?,?)', ('o1', 'user', 1, json.dumps({'text': 'go'})))
+        db.execute('INSERT INTO session_message VALUES(?,?,?,?)', ('o1', 'assistant', 2, json.dumps({'content': parts})))
+        self.assertEqual(summary.entries('opencode', key, 'o1'), want)
+        db.execute('DROP TABLE session_v2')
+        db.execute('CREATE TABLE message(id TEXT, session_id TEXT, time_created INT, data TEXT)')
+        db.execute('CREATE TABLE part(id TEXT, message_id TEXT, data TEXT)')
+        for n, role, found in ((1, 'user', [{'type': 'text', 'text': 'go'}]), (2, 'assistant', [*parts[:2], {'type': 'tool', 'tool': 'shell'}])):
+            db.execute('INSERT INTO message VALUES(?,?,?,?)', ('m%d' % n, 'o1', n, json.dumps({'role': role})))
+            for i, part in enumerate(found):
+                db.execute('INSERT INTO part VALUES(?,?,?)', ('p%d%d' % (n, i), 'm%d' % n, json.dumps(part)))
+        self.assertEqual(summary.entries('opencode', key, 'o1'), want)
 
 
 if __name__ == '__main__':

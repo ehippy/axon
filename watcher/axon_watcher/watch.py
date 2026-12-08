@@ -17,7 +17,7 @@ import sys
 import time
 
 from axon_reporter import report, tokens, transcript
-from . import databases, sources
+from . import databases, sources, summary
 
 STALE = 900          # a line older than the default lease is history, not activity
 HEARTBEAT = 30       # tool activity: at most one heartbeat per session this often
@@ -25,6 +25,9 @@ LIVENESS_EVERY = 60  # how often open/closed is checked for recent sessions
 TITLES_EVERY = 10    # how often titles kept outside the transcript are looked up
 KEEPALIVE = 1200     # an idle but open session renews a one-hour lease this often
 RECENT = 86400       # sessions quiet for longer than this are no longer checked
+SUMMARY_FIRST = 20   # a new turn is summarized once it has run this long, or when it ends
+SUMMARY_EVERY = 120  # and again this often while it goes on
+SUMMARY_RETRY = 60   # after a failed request, leave the endpoint alone this long
 PLUGIN_MARK = '/.local/share/axon/plugins/'
 
 
@@ -88,7 +91,8 @@ def codex_open(thread):
 
 
 class Watcher:
-    def __init__(self, agents=None, clock=time.time, claude_listing=claude_open_sessions, codex_check=codex_open):
+    def __init__(self, agents=None, clock=time.time, claude_listing=claude_open_sessions, codex_check=codex_open,
+                 summarizer=None):
         self.agents = agents if agents is not None else enabled_agents()
         self.clock, self.claude_listing, self.codex_check = clock, claude_listing, codex_check
         self.path = report.spool_path().with_name('watcher.sqlite3')
@@ -102,6 +106,8 @@ class Watcher:
         self.checked = self.titled = 0.0
         self.app_titles = sources.AppTitles()
         self.stamps, self.complaints = {}, {}
+        self.summarizer = summarizer or summary.Summarizer.configured()
+        self.summarizing, self.summary_pause = set(), 0.0
 
     # -- files -------------------------------------------------------------------------
 
@@ -282,6 +288,9 @@ class Watcher:
                 present.add(key)
                 if sources.titles_enabled():
                     self.name(source.agent, state, info['title'])
+                    if info.get('opening') and not (state.get('title') or state.get('opening')):
+                        state['opening'] = info['opening']
+                        self.send(source.agent, state, 'progress', {'goal': info['opening']}, state.get('reported_at'))
                 if info['ended'] and info['ended'] >= state.get('last_at', 0) and not state.get('closed'):
                     state['closed'] = True
                     self.send(source.agent, state, 'stopped', {'activity': 'exited', 'liveness': 'exited'})
@@ -344,6 +353,55 @@ class Watcher:
             if self.name(agent, state, known[agent].get(state.get('session'))):
                 self.save(path, record)
 
+    def summaries(self):
+        """Keep a line on each live session, and a title on those without one, if a model is configured."""
+        if not self.summarizer:
+            return
+        now = self.clock()
+        for job, answer, error in self.summarizer.results():
+            self.summarizing.discard(job['key'])
+            if error:
+                self.summary_pause = now + SUMMARY_RETRY
+                if self.complaints.get('summary') != error:
+                    self.complaints['summary'] = error
+                    log('summary failed', job['agent'], error)
+            elif (record := self.files.get(job['key'])):
+                self.complaints.pop('summary', None)
+                self.describe(job, record['state'], *answer)
+                self.save(job['key'], record)
+        if now < self.summary_pause:
+            return
+        for key, record in self.files.items():
+            state = record['state']
+            if key in self.summarizing or state.get('closed') or not state.get('session') or not state.get('turn') \
+                    or now - state.get('seen_at', 0) >= (RECENT if state.get('seen_live') else STALE) or state.get('summed') == self.moment(state):
+                continue
+            if state['turn'] != 'waiting':
+                since = state.get('turned_at') or 0
+                due = state['summed_at'] + SUMMARY_EVERY if state.get('summed_at', 0) > since else since + SUMMARY_FIRST
+                if now < due:
+                    continue
+            self.summarizing.add(key)
+            self.summarizer.ask({'agent': record['agent'], 'key': key, 'session': state['session'], 'at': now,
+                                 'waiting': state['turn'] == 'waiting', 'moment': self.moment(state),
+                                 'title': state.get('title') or state.get('made_title')})
+
+    @staticmethod
+    def moment(state):
+        return [state.get('turn'), state.get('turned_at'), state.get('last_at')]
+
+    def describe(self, job, state, status, title):
+        state['summed'], state['summed_at'] = job['moment'], job['at']
+        if state.get('closed') or self.moment(state)[:2] != job['moment'][:2]:
+            return  # it has moved on meanwhile: the next summary says where to
+        # Dated like the last report, and a heartbeat: saying what a session does is not activity.
+        if status and status != state.get('status'):
+            state['status'] = status
+            self.send(job['agent'], state, 'heartbeat', {'step': status}, state.get('reported_at'))
+        if title and title != state.get('made_title') and not state.get('title') and sources.openings_enabled():
+            state['made_title'] = title
+            self.send(job['agent'], state, 'progress', {'goal': title}, state.get('reported_at'))
+
     @staticmethod
     def placed(state, patch):
         where = sources.place(state)
@@ -370,9 +428,12 @@ class Watcher:
         self.scan()
         self.titles()
         self.liveness()
+        self.summaries()
 
     def run(self, interval=2.0):
         log('watching', ', '.join(self.agents) or 'nothing', 'from', self.path.parent)
+        if self.summarizer:
+            log('summaries by', self.summarizer.model, 'at', self.summarizer.url)
         if (both := plugin_hooks_present()):
             log('warning: Axon plugin hooks are still installed for', ', '.join(both),
                 '- sessions will be reported twice; run `manage.py uninstall` for them')
