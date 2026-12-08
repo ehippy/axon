@@ -98,6 +98,8 @@ def claude_line(line, state):
         tools = [b.get('name') for b in blocks if b.get('type') == 'tool_use']
         if tools:
             return tool(state, tools[-1], at)
+        if line.get('isApiErrorMessage'):  # expired login, usage limit: the turn is over, with no end_turn
+            return waiting(state, at)
         if message.get('stop_reason') == 'end_turn':
             return waiting(state, at)
         return []
@@ -110,6 +112,10 @@ def codex_line(line, state):
     kind = line.get('type')
     payload = line.get('payload') if isinstance(line.get('payload'), dict) else {}
     at = when(line, state)
+    if kind == 'session_meta' and isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:
+        state['subagent'] = True  # e.g. Codex's own approval reviewer: a rollout, but not a session of the user's
+    if state.get('subagent'):
+        return []
     if kind in ('session_meta', 'turn_context'):
         if kind == 'session_meta' and isinstance(payload.get('id'), str) and payload['id']:
             state['session'] = payload['id']
@@ -121,7 +127,8 @@ def codex_line(line, state):
         return []
     kind_of = payload.get('type')
     if kind == 'event_msg':
-        if kind_of == 'user_message':
+        item = payload.get('item') if isinstance(payload.get('item'), dict) else {}
+        if kind_of == 'user_message' or kind_of == 'item_completed' and item.get('type') == 'UserMessage':
             return user_turn(state, at)
         if kind_of == 'task_complete':
             return waiting(state, at)

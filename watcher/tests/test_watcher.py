@@ -199,6 +199,42 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual({e['data']['agent'] for e in events}, {'codex'})
         self.assertNotIn(SECRET, json.dumps(events))
 
+    def codex_rollout(self, source, *lines):
+        path = self.root / 'codex' / 'sessions' / '2026' / '12' / '08' / ('rollout-2026-12-08T10-00-00-%s.jsonl' % CODEX_ID)
+        path.parent.mkdir(parents=True)
+        meta = {'type': 'session_meta', 'payload': {'id': CODEX_ID, 'cwd': str(self.project), 'source': source}}
+        path.write_text(''.join(json.dumps({'timestamp': iso(self.clock.now), **line}) + '\n' for line in (meta, *lines)))
+
+    def test_codex_user_message_as_completed_item(self):
+        # The shape current Codex writes: no user_message event, and a turn may use no tools.
+        self.codex_rollout('vscode', {'type': 'event_msg', 'payload': {'type': 'task_started'}},
+                           {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': {
+                               'type': 'UserMessage', 'content': [{'type': 'text', 'text': SECRET}]}}},
+                           {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': {'type': 'AgentMessage'}}},
+                           {'type': 'event_msg', 'payload': {'type': 'task_complete'}})
+        self.watcher().once()
+        events = self.events()
+        self.assertEqual([e['kind'] for e in events], ['start', 'waiting'])
+        self.assertTrue(events[0]['data']['user_turn'])
+        self.assertNotIn(SECRET, json.dumps(events))
+
+    def test_codex_subagent_rollouts_are_not_sessions(self):
+        self.codex_rollout({'subagent': {'other': 'guardian'}},
+                           {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': {'type': 'UserMessage'}}},
+                           {'type': 'response_item', 'payload': {'type': 'function_call', 'name': 'shell'}},
+                           {'type': 'event_msg', 'payload': {'type': 'task_complete'}})
+        self.watcher().once()
+        self.assertEqual(self.events(), [])
+
+    def test_claude_api_error_ends_the_turn(self):
+        path = self.claude_file()
+        self.append(path, self.prompt('go'), json.dumps({
+            'type': 'assistant', 'timestamp': iso(self.clock.now), 'isApiErrorMessage': True,
+            'message': {'model': '<synthetic>', 'stop_reason': 'stop_sequence',
+                        'content': [{'type': 'text', 'text': 'Please run /login'}]}}) + '\n')
+        self.watcher().once()
+        self.assertEqual(self.kinds(), ['start', 'waiting'])
+
     def test_closed_only_after_seen_open(self):
         path = self.claude_file()
         self.append(path, self.prompt('go'), self.reply())
