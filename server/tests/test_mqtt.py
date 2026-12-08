@@ -44,7 +44,15 @@ class BrokerTests(unittest.TestCase):
             broker_port, http_port = port(), port()
             config = Path(tmp) / 'mosquitto.conf'
             config.write_text(f'listener {broker_port} 127.0.0.1\nallow_anonymous true\n')
-            broker = subprocess.Popen(['mosquitto', '-c', str(config)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            broker_log = open(Path(tmp) / 'mosquitto.log', 'w+')
+            self.addCleanup(broker_log.close)
+            broker = subprocess.Popen(['mosquitto', '-c', str(config)], stdout=broker_log, stderr=subprocess.STDOUT)
+            def broker_up():
+                # A broker that exits at start says why; report that instead of a bare timeout.
+                if broker.poll() is not None:
+                    broker_log.seek(0)
+                    self.fail('mosquitto exited with %s: %s' % (broker.returncode, broker_log.read().strip()))
+                return socket.create_connection(('127.0.0.1', broker_port), timeout=.2).close() is None
             collector = None
             def start():
                 return subprocess.Popen([sys.executable, str(ROOT / 'server/axon_server/journal.py'),
@@ -54,7 +62,11 @@ class BrokerTests(unittest.TestCase):
                 with urlopen(f'http://127.0.0.1:{http_port}/sessions', timeout=1) as response:
                     return json.load(response)['sessions']
             try:
-                wait_for(lambda: socket.create_connection(('127.0.0.1', broker_port), timeout=.2).close() is None)
+                try:
+                    wait_for(broker_up)
+                except AssertionError as error:
+                    broker_log.seek(0)
+                    raise AssertionError('%s; mosquitto said: %s' % (error, broker_log.read().strip() or 'nothing')) from None
                 collector = start()
                 wait_for(lambda: urlopen(f'http://127.0.0.1:{http_port}/health', timeout=1).close() is None)
                 # Ensure the persistent subscription has reached the broker before publishing.
