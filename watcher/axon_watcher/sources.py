@@ -9,8 +9,10 @@ A parser takes one decoded line and the file's state dict, updates the state, an
 a list of (kind, patch, at) signals. The watcher decides which of them are fresh enough to
 send; parsers never report anything themselves.
 """
+import json
 import os
 from pathlib import Path
+import sys
 
 from axon_reporter.report import tool_activity, setting
 from axon_reporter.transcript import WRAPPERS, timestamp
@@ -30,6 +32,62 @@ def codex_home():
 def titles_enabled():
     """Claude's generated title stands in for the goal agents used to write; AXON_WATCH_TITLES=0 keeps it home."""
     return setting('AXON_WATCH_TITLES', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def claude_desktop_home():
+    """Where the Claude desktop app keeps one small record per Code session, title included."""
+    base = 'Library/Application Support/Claude' if sys.platform == 'darwin' else '.config/Claude'
+    return Path(os.environ.get('AXON_CLAUDE_DESKTOP_HOME') or Path.home() / base)
+
+
+class AppTitles:
+    """Session titles the apps keep outside the transcript: Codex's thread names, and the desktop
+    app's titles for Claude sessions (those transcripts rarely carry one). Reads only id and title,
+    and only from files that changed since the last look."""
+
+    def __init__(self):
+        self.seen = {}  # path -> (mtime, size), {session: title}
+
+    def load(self, path, parse):
+        try:
+            info = path.stat()
+            stamp = (info.st_mtime_ns, info.st_size)
+            if self.seen.get(path, (None,))[0] != stamp:
+                self.seen[path] = (stamp, parse(path.read_text(errors='replace')))
+        except (OSError, ValueError):
+            pass  # missing, or caught mid-write: keep the last good reading
+        return self.seen.get(path, (None, {}))[1]
+
+    @staticmethod
+    def codex_index(text):
+        names = {}
+        for raw in text.splitlines():
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get('thread_name'), str):
+                names[row.get('id')] = row['thread_name']  # appended on rename: the last one counts
+        return names
+
+    @staticmethod
+    def desktop_record(text):
+        row = json.loads(text)
+        if isinstance(row, dict) and isinstance(row.get('title'), str) and row.get('cliSessionId'):
+            return {row['cliSessionId']: row['title']}
+        return {}
+
+    def read(self, agent):
+        if agent == 'codex':
+            return self.load(codex_home() / 'session_index.jsonl', self.codex_index)
+        titles = {}
+        try:
+            paths = list((claude_desktop_home() / 'claude-code-sessions').glob('*/*/local_*.json'))
+        except OSError:
+            return titles
+        for path in paths:
+            titles.update(self.load(path, self.desktop_record))
+        return titles
 
 
 def when(line, state):
@@ -72,7 +130,7 @@ def claude_line(line, state):
     at = when(line, state)
     if kind == 'ai-title':
         title = str(line.get('aiTitle') or '').strip()[:400]
-        if not title or title == state.get('title'):
+        if not title or title == state.get('title') or state.get('app_title'):
             return []
         state['title'] = title
         return [('progress', {'goal': title}, at)] if titles_enabled() and state.get('started') else []
@@ -140,6 +198,42 @@ def codex_line(line, state):
     return []
 
 
+def pi_home():
+    return Path(os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi/agent')
+
+
+def pi_line(line, state):
+    kind = line.get('type')
+    at = when(line, state)
+    if kind == 'session':
+        for key, field in (('session', 'id'), ('cwd', 'cwd')):
+            if isinstance(line.get(field), str) and line[field]:
+                state[key] = line[field]
+        return []
+    if kind == 'session_info':  # named with /name; Pi does not title sessions itself
+        title = str(line.get('name') or '').strip()[:400]
+        if not title or title == state.get('title'):
+            return []
+        state['title'] = title
+        return [('progress', {'goal': title}, at)] if titles_enabled() and state.get('started') else []
+    message = line.get('message') if kind == 'message' and isinstance(line.get('message'), dict) else {}
+    if message.get('role') == 'user':
+        return user_turn(state, at)
+    if message.get('role') != 'assistant':
+        return []
+    usage = message.get('usage')
+    if isinstance(usage, dict) and state.get('from_start'):  # a total needs the whole file
+        fresh, read, written, out = (int(usage.get(k) or 0) for k in ('input', 'cacheRead', 'cacheWrite', 'output'))
+        total = state.setdefault('tokens', {'input': 0, 'cached': 0, 'output': 0})
+        for key, count in (('input', fresh + read + written), ('cached', read), ('output', out)):
+            total[key] += count
+    if message.get('stopReason') == 'toolUse':
+        content = message.get('content') if isinstance(message.get('content'), list) else []
+        names = [b.get('name') for b in content if isinstance(b, dict) and b.get('type') == 'toolCall']
+        return tool(state, names[-1] if names else None, at)
+    return waiting(state, at, 'interrupted' if message.get('stopReason') == 'aborted' else 'awaiting input')
+
+
 class Source:
     def __init__(self, agent, files, parse, session_from_path):
         self.agent, self.files, self.parse, self.session_from_path = agent, files, parse, session_from_path
@@ -151,4 +245,6 @@ SOURCES = {
                      lambda path: path.stem),
     'codex': Source('codex', lambda: (codex_home() / 'sessions').rglob('rollout-*.jsonl'), codex_line,
                     lambda path: path.stem[-36:]),
+    'pi': Source('pi', lambda: (pi_home() / 'sessions').glob('*/*.jsonl'), pi_line,
+                 lambda path: path.stem.rpartition('_')[2]),
 }

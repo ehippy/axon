@@ -11,9 +11,9 @@ can run on different machines or together on one device.
   running Claude Code sessions. No display hardware required.
 - **[Handset](docs/install-handset.md):** a Rust application for the PiSugar
   Whisplay display, buttons, battery, and LEDs. No journal database required.
-- **[Transcript watcher](watcher/README.md):** reports Claude Code and Codex
-  sessions by reading their transcripts from outside, with nothing installed into
-  the agent. Replaces the plugins for those agents.
+- **[Transcript watcher](watcher/README.md):** reports Claude Code, Codex,
+  Hermes, OpenCode and Pi sessions by reading their own session files from outside,
+  with nothing installed into the agent. Replaces the plugins.
 - **[Agent plugins](docs/install-plugins.md):** self-contained Codex, Claude
   Code, Hermes, Pi, and OpenCode adapters. No server implementation bundled.
 - **[Integrations](integrations/README.md):** optional Gabbie voice/relay and

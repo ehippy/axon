@@ -40,7 +40,9 @@ class WatcherTests(unittest.TestCase):
         env = {'AXON_ACTIVITY_HOME': str(self.root / 'state'), 'CLAUDE_CONFIG_DIR': str(self.root / 'claude'),
                'CODEX_HOME': str(self.root / 'codex'), 'AXON_MOSQUITTO_PUB': str(self.root / 'no-mosquitto'),
                'AXON_SERVER': 'http://127.0.0.1:9', 'AXON_CONFIG_FILE': str(self.root / 'no-env'),
-               'AXON_WATCH_AGENTS': 'claude,codex'}
+               'AXON_WATCH_AGENTS': 'claude,codex', 'AXON_CLAUDE_DESKTOP_HOME': str(self.root / 'desktop'),
+               'HERMES_HOME': str(self.root / 'hermes'), 'XDG_DATA_HOME': str(self.root / 'data'),
+               'PI_CODING_AGENT_DIR': str(self.root / 'pi')}
         for key in list(env) + ['AXON_SOURCE', 'AXON_MACHINE', 'AXON_TRANSCRIPT', 'AXON_WATCH_TITLES']:
             self.addCleanup(self.restore, key, os.environ.get(key))
         os.environ.update(env)
@@ -234,6 +236,185 @@ class WatcherTests(unittest.TestCase):
                         'content': [{'type': 'text', 'text': 'Please run /login'}]}}) + '\n')
         self.watcher().once()
         self.assertEqual(self.kinds(), ['start', 'waiting'])
+
+    def test_codex_thread_name_is_the_goal(self):
+        self.codex_rollout('vscode', {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': {'type': 'UserMessage'}}},
+                           {'type': 'event_msg', 'payload': {'type': 'task_complete'}})
+        watcher = self.watcher()
+        watcher.once()
+        self.assertEqual(self.kinds(), ['start', 'waiting'])
+        index = self.root / 'codex' / 'session_index.jsonl'
+        index.write_text(json.dumps({'id': CODEX_ID, 'thread_name': 'First name'}) + '\n{"id": "half')
+        self.clock.now += watch.TITLES_EVERY
+        watcher.once()
+        watcher.once()
+        events = self.events()
+        self.assertEqual([e['kind'] for e in events], ['start', 'waiting', 'progress'])  # named once
+        self.assertEqual(events[2]['data']['goal'], 'First name')
+        self.assertNotIn('state', events[2]['data'])       # still waiting
+        self.assertEqual(events[2]['at'], events[1]['at'])  # and no fresher than its last report
+        index.write_text(''.join(json.dumps({'id': CODEX_ID, 'thread_name': n}) + '\n' for n in ('First name', 'Renamed')))
+        self.clock.now += watch.TITLES_EVERY
+        watcher.once()
+        self.assertEqual(self.events()[-1]['data']['goal'], 'Renamed')
+
+    def desktop_title(self, title):
+        path = self.root / 'desktop' / 'claude-code-sessions' / 'a' / 'b' / 'local_1.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'cliSessionId': CLAUDE_ID, 'title': title, 'other': SECRET}))
+
+    def test_desktop_title_wins_over_the_transcript(self):
+        self.desktop_title('Named in the app')
+        path = self.claude_file()
+        self.append(path, self.prompt('go'))
+        watcher = self.watcher()
+        watcher.once()
+        self.append(path, json.dumps({'type': 'ai-title', 'sessionId': CLAUDE_ID, 'aiTitle': 'Generated'}) + '\n')
+        self.clock.now += watch.TITLES_EVERY
+        watcher.once()
+        self.assertEqual([e['data'].get('goal') for e in self.events()], [None, 'Named in the app'])
+        self.assertNotIn(SECRET, json.dumps(self.events()))
+
+    def test_app_titles_can_stay_home(self):
+        os.environ['AXON_WATCH_TITLES'] = '0'
+        self.desktop_title('Private title')
+        self.append(self.claude_file(), self.prompt('go'))
+        self.watcher().once()
+        self.assertEqual(self.kinds(), ['start'])
+
+    def test_pi_session(self):
+        os.environ['AXON_WATCH_AGENTS'] = 'pi'
+        path = self.root / 'pi' / 'sessions' / '--project--' / '2026-12-08T10-00-00-000Z_pi-1.jsonl'
+        path.parent.mkdir(parents=True)
+        usage = {'input': 10, 'cacheRead': 100, 'cacheWrite': 5, 'output': 7}
+        def message(role, **fields):
+            return {'type': 'message', 'message': {'role': role, **fields}}
+        lines = [{'type': 'session', 'id': 'pi-1', 'cwd': str(self.project)}, message('system', content=SECRET),
+                 message('user', content=[{'type': 'text', 'text': SECRET}]),
+                 message('assistant', stopReason='toolUse', usage=usage,
+                         content=[{'type': 'toolCall', 'name': 'bash', 'arguments': {'command': SECRET}}]),
+                 message('toolResult', toolName='bash', content=[{'type': 'text', 'text': SECRET}]),
+                 {'type': 'session_info', 'name': 'Tidy the parser'},
+                 message('assistant', stopReason='stop', usage=usage, content=[{'type': 'text', 'text': SECRET}]),
+                 message('user', content='again'), message('assistant', stopReason='aborted', content=[])]
+        path.write_text(''.join(json.dumps({'timestamp': iso(self.clock.now), **line}) + '\n' for line in lines))
+        self.watcher().once()
+        events = self.events()
+        self.assertEqual([e['kind'] for e in events], ['start', 'heartbeat', 'progress', 'waiting', 'progress', 'waiting'])
+        self.assertEqual(events[1]['data']['activity'], 'running tools')
+        self.assertEqual(events[2]['data']['goal'], 'Tidy the parser')
+        self.assertEqual(events[3]['data']['tokens'], {'input': 230, 'cached': 200, 'output': 14})
+        self.assertEqual(events[5]['data']['activity'], 'interrupted')
+        self.assertEqual(events[0]['data']['project'], 'project')
+        self.assertNotIn(SECRET, json.dumps(events))
+
+    def database(self, agent, *path):
+        os.environ['AXON_WATCH_AGENTS'] = agent
+        path = self.root.joinpath(*path)
+        path.parent.mkdir(parents=True)
+        db = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(db.close)
+        db.execute('PRAGMA journal_mode=WAL')
+        return db
+
+    def test_hermes_database(self):
+        db = self.database('hermes', 'hermes', 'state.db')
+        db.execute("""CREATE TABLE sessions(id TEXT PRIMARY KEY, source TEXT, cwd TEXT, title TEXT, started_at REAL, ended_at REAL,
+                      input_tokens INT, cache_read_tokens INT, cache_write_tokens INT, output_tokens INT)""")
+        db.execute("""CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, finish_reason TEXT,
+                      tool_calls TEXT, display_kind TEXT, timestamp REAL)""")
+        now = self.clock.now
+        for name, source in (('h1', 'local'), ('job', 'cron'), ('sub', 'subagent')):
+            db.execute('INSERT INTO sessions VALUES(?,?,?,NULL,?,NULL,10,100,0,7)', (name, source, str(self.project), now - 5))
+        def say(session, role, finish=None, tools=None, kind=None, at=now):
+            db.execute('INSERT INTO messages(session_id,role,content,finish_reason,tool_calls,display_kind,timestamp) VALUES(?,?,?,?,?,?,?)',
+                       (session, role, SECRET, finish, tools, kind, at))
+        call = json.dumps([{'function': {'name': 'terminal', 'arguments': SECRET}}])
+        say('h1', 'user', at=now - 4000)  # history
+        for session in ('job', 'sub', 'h1'):
+            say(session, 'user')
+            say(session, 'assistant', 'tool_calls', call)
+        watcher = self.watcher()
+        watcher.once()
+        self.assertEqual([(e['kind'], e['data']['activity']) for e in self.events()],
+                         [('progress', 'working'), ('heartbeat', 'running tools')])
+        watcher.once()
+        self.assertEqual(len(self.events()), 2)  # unchanged database, nothing repeated
+        say('h1', 'tool')
+        say('h1', 'assistant', 'stop')
+        say('h1', 'user', kind='internal_notification')
+        db.execute("UPDATE sessions SET title='Fix the gateway' WHERE id='h1'")
+        watcher = self.watcher()  # the cursor survives a restart
+        watcher.once()
+        events = self.events()[2:]
+        self.assertEqual([e['kind'] for e in events], ['waiting', 'progress'])
+        self.assertEqual(events[0]['data']['tokens'], {'input': 110, 'cached': 100, 'output': 7})
+        self.assertEqual(events[1]['data']['goal'], 'Fix the gateway')
+        db.execute('UPDATE sessions SET ended_at=?', (now + 1,))
+        watcher.once()
+        watcher.once()
+        self.assertEqual(self.kinds()[4:], ['stopped'])
+        self.assertNotIn(SECRET, json.dumps(self.events()))
+
+    def opencode(self, table):
+        db = self.database('opencode', 'data', 'opencode', 'opencode.db')
+        db.execute("""CREATE TABLE %s(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INT, time_updated INT,
+                      tokens_input INT, tokens_cache_read INT, tokens_cache_write INT, tokens_output INT)""" % table)
+        ms = int(self.clock.now * 1000)
+        for name, parent in (('o1', None), ('child', 'o1')):
+            db.execute('INSERT INTO %s VALUES(?,?,?,?,?,?,10,100,0,7)' % table,
+                       (name, parent, str(self.project), 'New session - 2026', ms - 5000, ms))
+        return db, ms
+
+    def check_opencode(self, db, table, finish):
+        watcher = self.watcher()
+        watcher.once()
+        self.assertEqual([(e['kind'], e['data']['activity']) for e in self.events()],
+                         [('start', 'working'), ('heartbeat', 'running tools')])
+        finish()
+        db.execute("UPDATE %s SET title='Explain the repo'" % table)
+        watcher.once()
+        watcher.once()
+        events = self.events()[2:]
+        self.assertEqual([e['kind'] for e in events], ['waiting', 'progress'])
+        self.assertEqual(events[0]['data']['tokens'], {'input': 110, 'cached': 100, 'output': 7})
+        self.assertEqual(events[1]['data']['goal'], 'Explain the repo')
+        self.assertNotIn(SECRET, json.dumps(self.events()))
+
+    def test_opencode_v2_database(self):
+        db, ms = self.opencode('session_v2')
+        db.execute('CREATE TABLE session_message(id TEXT, session_id TEXT, type TEXT, seq INT, time_created INT, time_updated INT, data TEXT)')
+        def add(session, seq, kind, data):
+            db.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?,?)', ('m%d' % seq, session, kind, seq, ms + seq, ms + seq, json.dumps(data)))
+        for session in ('child', 'o1'):
+            add(session, 1, 'user', {'text': SECRET})
+            add(session, 2, 'assistant', {'content': [{'type': 'text', 'text': SECRET}, {'type': 'tool', 'name': 'shell', 'state': {'input': SECRET}}]})
+        def finish():
+            add('o1', 3, 'assistant', {'finish': 'stop', 'content': []})
+            add('o1', 4, 'idle', {'outcome': 'succeeded'})
+        self.clock.now += 1
+        self.check_opencode(db, 'session_v2', finish)
+
+    def test_opencode_v1_database(self):
+        db, ms = self.opencode('session')
+        db.execute('CREATE TABLE message(id TEXT, session_id TEXT, time_created INT, time_updated INT, data TEXT)')
+        db.execute('CREATE TABLE part(id TEXT, message_id TEXT, data TEXT)')
+        def add(key, at, data):
+            db.execute('INSERT INTO message VALUES(?,?,?,?,?)', (key, 'o1', ms + at, ms + at, json.dumps(data)))
+        add('m1', 1, {'role': 'user', 'summary': SECRET})
+        add('m2', 2, {'role': 'assistant'})
+        db.execute('INSERT INTO part VALUES(?,?,?)', ('p1', 'm2', json.dumps({'type': 'tool', 'tool': 'bash', 'state': {'input': SECRET}})))
+        self.clock.now += 1
+        self.check_opencode(db, 'session', lambda: add('m3', 3, {'role': 'assistant', 'finish': 'stop'}))
+
+    def test_unknown_schema_is_skipped(self):
+        db = self.database('hermes', 'hermes', 'state.db')
+        db.execute('CREATE TABLE other(id)')
+        watcher = self.watcher()
+        watcher.once()
+        watcher.once()
+        self.assertEqual(self.events(), [])
+        self.assertEqual(len(watcher.complaints), 1)
 
     def test_closed_only_after_seen_open(self):
         path = self.claude_file()

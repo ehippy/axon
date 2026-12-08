@@ -12,17 +12,25 @@ host's sessions keep their source label when it switches over.
 | Agent | Reads | Reports |
 | --- | --- | --- |
 | Claude Code | `~/.claude/projects/*/*.jsonl` (`CLAUDE_CONFIG_DIR`) | turn start, tool activity, end of turn, interrupt, tokens, the session's generated title as its goal, exit |
-| Codex | `~/.codex/sessions/**/rollout-*.jsonl` (`CODEX_HOME`) | turn start, tool activity, end of turn, interrupt, tokens, exit |
+| Codex | `~/.codex/sessions/**/rollout-*.jsonl` (`CODEX_HOME`) | turn start, tool activity, end of turn, interrupt, tokens, the thread's name as its goal, exit |
+| Pi | `~/.pi/agent/sessions/*/*.jsonl` (`PI_CODING_AGENT_DIR`) | turn start, tool activity, end of turn, interrupt, tokens, a name set with `/name` as its goal |
+| Hermes | `~/.hermes/state.db`, also per profile (`HERMES_HOME`) | turn start, tool activity, end of turn, interrupt, tokens, title as its goal, exit |
+| OpenCode | `~/.local/share/opencode/opencode.db` (`XDG_DATA_HOME`) | turn start, tool activity, end of turn, tokens, title as its goal |
 
-Hermes, Pi and OpenCode are not covered yet.
+Hermes cron jobs and the subagents of Codex, Hermes and OpenCode are left out: they are not
+sessions anyone is waiting on, and cron alone would bury the board.
 
 ## What it reads
 
 Line types, session ids, the working folder, timestamps, tool **names**, a turn's
-stop reason, token counts, and Claude Code's own generated session title. A user
+stop reason, token counts, and Claude Code's own generated session title. Two titles
+live outside the transcript: Codex thread names (`~/.codex/session_index.jsonl`) and the
+Claude desktop app's session titles (`claude-code-sessions/` in its data folder, where
+only the session id and title are used). A user
 message's text is looked at only to tell a typed prompt from an interrupt notice or
 a harness wrapper; it is not kept or sent. Replies, thinking, tool arguments and
-tool output are skipped. Project and branch come from the folder's git checkout, as
+tool output are skipped. The Hermes and OpenCode databases are opened read-only, and only
+when they changed; the queries select the same kind of fields, never message text. Project and branch come from the folder's git checkout, as
 with hooks. Set `AXON_WATCH_TITLES=0` to keep titles on the host. The opt-in
 dashboard chat (`AXON_TRANSCRIPT=claude`) works as before.
 
@@ -33,15 +41,18 @@ researching), tokens, project, branch, the dashboard chat.
 
 Different:
 
-- **Goal** is Claude Code's generated session title rather than one the agent
-  wrote. Codex has none, so Codex sessions show no goal. Nothing reports
+- **Goal** is the title the app gave the session (the one set in the Claude desktop
+  app, else Claude Code's generated title, or Codex's thread name) rather than one the
+  agent wrote. Nothing reports
   `finished` with an outcome or evidence; a finished turn shows as `waiting`.
 - **Approvals.** Transcripts do not record a pending permission prompt, so a session
   waiting on one keeps showing `working` until it continues.
 - **Ended sessions** show as `stopped` once the agent no longer lists them (`claude
   agents --json`, or the Codex thread's writer lock). A session is only closed after
   it was once seen open, so a listing that does not cover it never closes it by
-  mistake; such sessions expire as `lost_contact` instead.
+  mistake; such sessions expire as `lost_contact` instead. Codex's background server
+  holds that lock for about 30 minutes after its CLI quits, so Codex closes late. Hermes records when a session
+  ended. Pi and OpenCode do not, so theirs always expire, 15 minutes after the last report.
 - **No control plane.** No inbox, wake, resume or runner. Dashboard messages to a
   session are not delivered.
 - **Delay.** Transcripts are polled every 2 s, and a line is reported once complete.
@@ -90,7 +101,7 @@ python3 watcher/axon-watch status     # sessions seen recently, and any plugin h
 python3 watcher/axon-watch uninstall --apply
 ```
 
-`AXON_WATCH_AGENTS` (default `claude,codex`) chooses agents. The log is the user
+`AXON_WATCH_AGENTS` (default `claude,codex,hermes,opencode,pi`) chooses agents. The log is the user
 journal on Linux (`journalctl --user -u axon-watch`) and
 `~/.local/state/axon/watch.log` on macOS. Read positions are kept in
 `~/.local/state/axon/watcher.sqlite3`.

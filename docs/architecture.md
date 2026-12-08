@@ -17,7 +17,7 @@ flowchart LR
 The protocol package validates events without opening databases, connecting to a
 broker, or importing the server. The reporter builds events, hashes session IDs,
 and queues them in a private local outbox. The transcript watcher reads
-Claude Code and Codex transcripts from outside the agent and reports through the same
+agents' own session files (Claude Code, Codex, Hermes, OpenCode, Pi) from outside the agent and reports through the same
 reporter, with no hooks or context in the agent. Plugins translate native lifecycle
 hooks and supply explicit reporting guidance. Their built artifacts carry only
 protocol/reporter code.

@@ -17,11 +17,12 @@ import sys
 import time
 
 from axon_reporter import report, tokens, transcript
-from . import sources
+from . import databases, sources
 
 STALE = 900          # a line older than the default lease is history, not activity
 HEARTBEAT = 30       # tool activity: at most one heartbeat per session this often
 LIVENESS_EVERY = 60  # how often open/closed is checked for recent sessions
+TITLES_EVERY = 10    # how often titles kept outside the transcript are looked up
 KEEPALIVE = 1200     # an idle but open session renews a one-hour lease this often
 RECENT = 86400       # sessions quiet for longer than this are no longer checked
 PLUGIN_MARK = '/.local/share/axon/plugins/'
@@ -32,8 +33,9 @@ def log(*words):
 
 
 def enabled_agents():
-    names = report.setting('AXON_WATCH_AGENTS', 'claude,codex')
-    return [n for n in (w.strip() for w in names.replace(' ', ',').split(',')) if n in sources.SOURCES]
+    names = report.setting('AXON_WATCH_AGENTS', 'claude,codex,hermes,opencode,pi')
+    return [n for n in (w.strip() for w in names.replace(' ', ',').split(','))
+            if n in sources.SOURCES or n in databases.DATABASES]
 
 
 def plugin_hooks_present():
@@ -97,7 +99,9 @@ class Watcher:
             self.files = {row[0]: {'agent': row[1], 'offset': row[2], 'state': json.loads(row[3])}
                           for row in db.execute('SELECT path, agent, offset, state FROM files')}
         self.beats = {}
-        self.checked = 0.0
+        self.checked = self.titled = 0.0
+        self.app_titles = sources.AppTitles()
+        self.stamps, self.complaints = {}, {}
 
     # -- files -------------------------------------------------------------------------
 
@@ -177,22 +181,26 @@ class Watcher:
             patch = dict(patch)
             if kind in ('waiting', 'heartbeat'):
                 try:
-                    if (counts := tokens.session_tokens(agent, session, str(path))):
+                    counts = (tokens.session_tokens(agent, session, str(path)) if agent in ('claude', 'codex')
+                              else state.get('tokens'))
+                    if counts and any(counts.values()):
                         patch['tokens'] = counts
                 except Exception:
                     pass
             try:
                 report.report(agent, session, kind, patch, cwd=state.get('cwd'), at=at)
+                state['reported_at'] = max(at, state.get('reported_at', 0))
                 sent += 1
             except (OSError, ValueError, sqlite3.Error) as error:
                 log('report failed', agent, kind, error)
         if sent:
             state['seen_at'] = now
             state.pop('closed', None)
-            try:
-                transcript.sync(agent, session, str(path))  # dashboard chat, only if AXON_TRANSCRIPT opts in
-            except Exception:
-                pass
+            if agent in sources.SOURCES:
+                try:
+                    transcript.sync(agent, session, str(path))  # dashboard chat, only if AXON_TRANSCRIPT opts in
+                except Exception:
+                    pass
         return sent
 
     # -- passes --------------------------------------------------------------------------
@@ -200,6 +208,9 @@ class Watcher:
     def scan(self):
         present = set()
         for agent in self.agents:
+            if agent in databases.DATABASES:
+                present |= self.scan_databases(databases.DATABASES[agent])
+                continue
             source = sources.SOURCES[agent]
             try:
                 paths = list(source.files())
@@ -228,6 +239,58 @@ class Watcher:
         if gone:
             self.forget(gone)
 
+    def scan_databases(self, source):
+        """One record per database (its cursor) and one per session in it, keyed '<database>#<session>'."""
+        now, present = self.clock(), set()
+        for path in source.paths():
+            base = str(path)
+            present.add(base)
+            sessions = {key: r for key, r in self.files.items() if key.startswith(base + '#')
+                        and now - r['state'].get('seen_at', now) < RECENT}
+            present.update(sessions)
+            stamp = databases.stamp(path)
+            if self.stamps.get(base) == stamp:
+                continue
+            record = self.files.setdefault(base, {'agent': source.agent, 'offset': 0, 'state': {}})
+            tracked = [r['state']['session'] for r in sessions.values()]
+            try:
+                cursor, found, described = databases.look(source, path, record['state'].get('cursor'), tracked, now - STALE)
+            except (OSError, sqlite3.Error) as error:
+                if self.complaints.get(base) != str(error):  # busy or a new schema: try again, say it once
+                    self.complaints[base] = str(error)
+                    log('skipped', base, error)
+                continue
+            self.stamps[base] = stamp
+            lines = {}
+            for session, entry in found:
+                lines.setdefault(session, []).append(entry)
+            for session, info in described.items():
+                key = base + '#' + session
+                row = self.files.get(key) or {'agent': source.agent, 'offset': 0, 'state': {
+                    'session': session, 'from_start': now - info['created'] <= STALE}}
+                state, before = row['state'], json.dumps(row['state'], sort_keys=True)
+                state['cwd'], state['tokens'] = info['cwd'] or state.get('cwd'), info['tokens']
+                signals = []
+                for entry in lines.get(session, ()):
+                    state['last_at'] = entry['at']
+                    signals.extend(databases.line(entry, state))
+                self.emit(source.agent, key, state, signals)
+                if not state.get('seen_at'):
+                    continue  # history only
+                self.files[key] = row
+                present.add(key)
+                if sources.titles_enabled():
+                    self.name(source.agent, state, info['title'])
+                if info['ended'] and info['ended'] >= state.get('last_at', 0) and not state.get('closed'):
+                    state['closed'] = True
+                    self.send(source.agent, state, 'stopped', {'activity': 'exited', 'liveness': 'exited'})
+                if json.dumps(state, sort_keys=True) != before:
+                    self.save(key, row)
+            if record['state'].get('cursor') != cursor:
+                record['state']['cursor'] = cursor
+                self.save(base, record)
+        return present
+
     def liveness(self):
         """Close sessions whose agent has exited, and keep idle open ones from expiring.
         A session is only ever closed after it was once seen open, so a listing that does
@@ -237,7 +300,7 @@ class Watcher:
             return
         self.checked = now
         recent = [(p, r) for p, r in self.files.items()
-                  if not r['state'].get('closed') and now - r['state'].get('seen_at', 0) < RECENT
+                  if r['agent'] in ('claude', 'codex') and not r['state'].get('closed') and now - r['state'].get('seen_at', 0) < RECENT
                   and r['state'].get('session')]
         if not recent:
             return
@@ -264,14 +327,42 @@ class Watcher:
             if changed:
                 self.save(path, record)
 
-    def send(self, agent, state, kind, patch):
+    def titles(self):
+        """Name sessions whose title lives in the app rather than the transcript."""
+        now = self.clock()
+        if now - self.titled < TITLES_EVERY or not sources.titles_enabled():
+            return
+        self.titled = now
+        known = {}
+        for path, record in self.files.items():
+            state, agent = record['state'], record['agent']
+            if agent not in ('claude', 'codex') or state.get('closed') or now - state.get('seen_at', 0) >= RECENT:
+                continue
+            if agent not in known:
+                known[agent] = self.app_titles.read(agent)
+            if self.name(agent, state, known[agent].get(state.get('session'))):
+                self.save(path, record)
+
+    def name(self, agent, state, title):
+        title = (title or '').strip()[:400]
+        if not title or title == state.get('app_title'):
+            return False
+        state['title'] = state['app_title'] = title
+        # Dated like the last report: a name is not activity, and must not outrun lines still to be read.
+        at = state.get('reported_at') or max(state.get('seen_at', 0), state.get('kept_at', 0))
+        self.send(agent, state, 'progress', {'goal': title}, at)
+        return True
+
+    def send(self, agent, state, kind, patch, at=None):
         try:
-            report.report(agent, state['session'], kind, patch, cwd=state.get('cwd'))
+            event = report.report(agent, state['session'], kind, patch, cwd=state.get('cwd'), at=at)
+            state['reported_at'] = max(event['at'], state.get('reported_at', 0))
         except (OSError, ValueError, sqlite3.Error) as error:
             log('report failed', agent, kind, error)
 
     def once(self):
         self.scan()
+        self.titles()
         self.liveness()
 
     def run(self, interval=2.0):
