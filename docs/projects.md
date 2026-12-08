@@ -26,3 +26,5 @@ name, or the label a session originally reported. Project inventories never cont
 checkout paths or remote URLs. A host's `allowed_agents` lists the agents its
 runner offers to start for the project, by name, while that runner is polling;
 see [runner/README.md](../runner/README.md#starting-sessions-from-the-dashboard).
+
+For a few bullets on what each project received lately, see [digests](digests.md).

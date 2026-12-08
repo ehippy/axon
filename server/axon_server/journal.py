@@ -26,6 +26,7 @@ from urllib.request import urlopen
 
 from axon_protocol import STATES, FIELDS, TERMINAL, capabilities, known_data, validate
 from axon_protocol.resources import parse_inference_metrics, validate_resource
+from axon_server.digest import Digests
 from axon_server.projects import ProjectStore
 
 # How long an auto-approved permission prompt stays invisible before the board admits
@@ -84,7 +85,8 @@ WEB_ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
 def server_revision():
     """Fingerprint code and shipped UI, independent of data and deployment paths."""
     digest = hashlib.sha256(Path(__file__).read_bytes())
-    digest.update(Path(__file__).with_name('projects.py').read_bytes())
+    for name in ('projects.py', 'digest.py'):
+        digest.update(Path(__file__).with_name(name).read_bytes())
     for name in sorted({asset[0] for asset in WEB_ASSETS.values()}):
         digest.update(name.encode())
         digest.update(files('axon_server').joinpath('web', *name.split('/')).read_bytes())
@@ -926,8 +928,9 @@ def request_update(root):
     return update_status(root)
 
 
-def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_url=None, inference=(), allow_legacy_claims=False):
+def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_url=None, inference=(), allow_legacy_claims=False, digests=None):
     revision = server_revision()
+    digests = digests or Digests(journal)
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             url = urlsplit(self.path)
@@ -971,6 +974,8 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
                     data = {'hosts': journal.hosts(update_status(updater).get('commit') if updater else None)}
                 elif (job_route := host_job_path(url.path)) and len(job_route) == 4:
                     data = {'jobs': journal.jobs(job_route[2])}
+                elif url.path == '/digests':
+                    data = digests.view()
                 elif url.path == '/projects':
                     data = {'projects': journal.projects(float(filters['since']) if 'since' in filters else None)}
                 elif url.path.startswith('/projects/'):
@@ -1537,6 +1542,11 @@ def main():
                    help='Seconds between inference polls (default 10; minimum 5)')
     p.add_argument('--prometheus', metavar='URL',
                    help='Prometheus that scrapes the --inference servers under instance=LABEL; read live load there and serve its history')
+    p.add_argument('--summary-url', default=os.environ.get('AXON_SUMMARY_URL'), metavar='URL',
+                   help='OpenAI-compatible endpoint (its /v1 base) that writes project and agent digests; off without it')
+    p.add_argument('--summary-model', default=os.environ.get('AXON_SUMMARY_MODEL'), help='Model to ask at --summary-url')
+    p.add_argument('--summary-key-file', default=os.environ.get('AXON_SUMMARY_KEY_FILE'),
+                   help='File holding the key for --summary-url, if it wants one')
     p.add_argument('--updater', type=Path, default=os.environ.get('AXON_UPDATER_ROOT'),
                    help='Deploy root kept by axon_update.py; enables GET /update and token-protected POST /update')
     args = p.parse_args()
@@ -1555,6 +1565,10 @@ def main():
         p.error('--prometheus must be a complete http(s) URL')
     if not args.inference_interval >= 5:
         p.error('--inference-interval must be at least 5 seconds')
+    if bool(args.summary_url) != bool(args.summary_model):
+        p.error('--summary-url and --summary-model go together')
+    if args.summary_url and (urlsplit(args.summary_url).scheme not in ('http', 'https') or not urlsplit(args.summary_url).netloc):
+        p.error('--summary-url must be a complete http(s) URL')
     token = Path(args.input_token_file).read_text().strip() if args.input_token_file else None
     if args.input_token_file and len(token or '') < 16:
         p.error('--input-token-file must hold a token of at least 16 characters')
@@ -1571,8 +1585,14 @@ def main():
         poller = threading.Thread(target=poll_inference, args=(journal, inference, stop, args.inference_interval, 4, args.prometheus), daemon=True)
         poller.start(); threads.append(poller)
         logging.info('Polling inference servers%s: %s', ' through Prometheus' if args.prometheus else '', ', '.join(sorted(inference)))
+    digests = Digests(journal, args.summary_url, args.summary_model, args.summary_key_file)
+    if digests.enabled:
+        writer = threading.Thread(target=digests.run, args=(stop, None if args.no_mqtt else args.broker, args.broker_port), daemon=True)
+        writer.start(); threads.append(writer)
+        logging.info('Digests by %s at %s', args.summary_model, args.summary_url)
     server = ThreadingHTTPServer((args.listen, args.port), handler(journal, web=not args.no_web, token=token, stop=stop, updater=args.updater,
-        prometheus_url=args.prometheus, inference=inference, allow_legacy_claims=args.allow_legacy_claims and not args.require_host_credentials))
+        prometheus_url=args.prometheus, inference=inference, allow_legacy_claims=args.allow_legacy_claims and not args.require_host_credentials,
+        digests=digests))
     def shutdown(*_):
         stop.set()
         journal.changed()  # release open streams

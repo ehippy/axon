@@ -1,0 +1,149 @@
+"""Digests of what projects received and agents did, against a fake model endpoint."""
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parents[2]
+for project in ('server', 'packages/python/axon_protocol'):
+    sys.path.insert(0, str(ROOT/project))
+from axon_server import digest
+from axon_server.journal import Journal, handler
+
+P1, P2 = '1' * 64, '2' * 64
+
+
+def says(*bullets, headline='The gist.'):
+    return 'Here:\n' + json.dumps({'headline': headline, 'bullets': bullets})
+
+
+class DigestTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.journal = Journal(Path(tmp.name)/'journal.db')
+        self.now, self.count, self.requests, self.answers = time.time() - 4000, 0, [], [says('Did a thing')]
+
+        class Model(BaseHTTPRequestHandler):
+            def do_POST(handler):
+                self.requests.append(json.loads(handler.rfile.read(int(handler.headers['Content-Length']))))
+                answer = self.answers[min(len(self.requests), len(self.answers)) - 1]
+                code, text = answer if isinstance(answer, tuple) else (200, answer)
+                out = json.dumps({'choices': [{'message': {'content': text}}]}).encode()
+                handler.send_response(code)
+                handler.send_header('Content-Length', str(len(out)))
+                handler.end_headers()
+                handler.wfile.write(out)
+
+            def log_message(self, *_):
+                pass
+
+        self.digests = digest.Digests(self.journal, self.serve(HTTPServer, Model) + '/v1/', 'small', clock=lambda: self.now)
+
+    def serve(self, kind, of):
+        server = kind(('127.0.0.1', 0), of)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return 'http://127.0.0.1:%d' % server.server_port
+
+    def event(self, session, kind='progress', at=None, **data):
+        self.count += 1
+        self.journal.ingest(dict(version=1, source='s', session=session, id=str(self.count), kind=kind,
+                                 at=(self.now if at is None else at) + self.count / 1000,
+                                 data={'agent': 'claude', 'machine': 'forge', **data}))
+
+    def work(self):
+        self.event('a', 'start', project='axon', project_id=P1, goal='Fix the parser')
+        self.event('a', 'heartbeat', step='Reading the parser')
+        self.event('a', 'heartbeat', step='Reading the parser')
+        self.event('a', 'heartbeat', step='Parser fixed, tests pass')
+        self.event('b', 'start', agent='hermes', topic='home folder', goal='Tidy the notes')
+
+    def test_projects_and_agents_are_digested_from_titles_and_lines(self):
+        self.now = time.time() - 1
+        self.work()
+        self.assertEqual(self.digests.refresh(), 3)
+        about = {body['messages'][0]['content'].count('about one project'): body for body in self.requests}
+        self.assertEqual(about[1]['messages'][1]['content'],
+                         '## Fix the parser (claude on forge, axon, working)\n- Reading the parser\n- Parser fixed, tests pass')
+        self.now += 1
+        base = self.serve(ThreadingHTTPServer, handler(self.journal, digests=self.digests))
+        with urlopen(base + '/digests') as response:
+            view = json.load(response)
+        project, = view['projects']
+        self.assertEqual((project['id'], project['name'], project['headline'], project['bullets'], project['sessions']),
+                         (P1, 'axon', 'The gist', ['Did a thing'], 1))
+        self.assertEqual({(a['machine'], a['agent']) for a in view['agents']}, {('forge', 'claude'), ('forge', 'hermes')})
+        self.assertNotIn('text', project)
+
+    def test_rewritten_only_when_changed_and_not_too_often(self):
+        self.work()
+        self.digests.refresh()
+        self.now += digest.EVERY
+        self.assertEqual(self.digests.refresh(), 0)
+        self.event('a', 'heartbeat', step='Lexer too')
+        self.assertEqual(self.digests.refresh(), 2)  # the project, and the agent working on it
+        self.event('a', 'heartbeat', step='And the printer')
+        self.assertEqual(self.digests.refresh(), 0)
+        self.now += digest.EVERY
+        self.assertEqual(self.digests.refresh(), 2)
+
+    def test_hidden_and_quiet_projects_drop_out(self):
+        self.work()
+        self.event('c', 'start', at=self.now - digest.PERIOD - 60, project='old', project_id=P2, goal='Long ago')
+        self.event('c', 'heartbeat', liveness='alive')  # still open, but nothing was done
+        self.digests.refresh()
+        self.assertEqual([p['name'] for p in self.digests.view()['projects']], ['axon'])
+        self.journal.update_project(P1, {'hidden': True})
+        self.assertEqual(self.digests.view()['projects'], [])  # at once, not at the next rewrite
+        self.assertNotIn('Fix the parser', json.dumps(self.digests.view()))
+        self.digests.refresh()
+        self.assertEqual({key for key in self.digests.stored()}, {('agent', 'forge/hermes')})
+
+    def test_a_failure_keeps_the_old_digest_and_waits(self):
+        self.work()
+        self.digests.refresh()
+        self.answers = [(500, '')]
+        self.now += digest.EVERY
+        self.event('a', 'heartbeat', step='More')
+        asked = len(self.requests)
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(self.digests.refresh(), 0)
+        self.assertEqual(self.digests.refresh(), 0)
+        self.assertEqual(len(self.requests), asked + 1)
+        self.assertEqual(self.digests.view()['projects'][0]['bullets'], ['Did a thing'])
+        self.answers = [says('Recovered')]
+        self.now += digest.RETRY
+        self.assertEqual(self.digests.refresh(), 2)
+
+    def test_off_without_a_model(self):
+        self.work()
+        off = digest.Digests(self.journal)
+        self.assertEqual(off.refresh(), 0)
+        self.assertEqual(off.view(), {'version': 1, 'enabled': False, 'period_seconds': digest.PERIOD, 'projects': [], 'agents': []})
+
+    def test_answers_are_bounded(self):
+        found = digest.parse('<think>{no}</think>' + says(*['- word ' * 100] * 9, 7, headline=None))
+        self.assertEqual((found['headline'], len(found['bullets'])), ('', digest.BULLETS))
+        self.assertLessEqual(max(map(len, found['bullets'])), digest.BULLET)
+        for bad in ('', 'no json', '{"bullets": "x"}', '{"bullets": []}'):
+            with self.assertRaises(ValueError):
+                digest.parse(bad)
+
+    def test_material_is_bounded_and_keeps_the_newest(self):
+        for n in range(60):
+            self.event('s%d' % n, 'start', project='axon', project_id=P1, goal='Task %d ' % n + 'x' * 300)
+        text = digest.material(self.journal, self.now + 1)['project', P1]['text']
+        self.assertLess(len(text), digest.MATERIAL + 200)
+        self.assertIn('Task 59 ', text)
+        self.assertNotIn('Task 0 ', text)
+
+
+if __name__ == '__main__':
+    unittest.main()
