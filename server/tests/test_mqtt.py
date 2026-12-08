@@ -42,11 +42,11 @@ class BrokerTests(unittest.TestCase):
     def test_live_delivery_and_collector_outage_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             broker_port, http_port = port(), port()
-            config = Path(tmp) / 'mosquitto.conf'
-            config.write_text(f'listener {broker_port} 127.0.0.1\nallow_anonymous true\n')
             broker_log = open(Path(tmp) / 'mosquitto.log', 'w+')
             self.addCleanup(broker_log.close)
-            broker = subprocess.Popen(['mosquitto', '-c', str(config)], stdout=broker_log, stderr=subprocess.STDOUT)
+            # No config file: Ubuntu 26.04 confines mosquitto so it cannot read one from a temp
+            # directory. With only -p it runs in local-only mode: loopback, anonymous clients.
+            broker = subprocess.Popen(['mosquitto', '-p', str(broker_port)], stdout=broker_log, stderr=subprocess.STDOUT)
             def broker_up():
                 # A broker that exits at start says why; report that instead of a bare timeout.
                 if broker.poll() is not None:
