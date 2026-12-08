@@ -178,7 +178,7 @@ class Watcher:
                 if now - self.beats.get((agent, session), 0) < HEARTBEAT:
                     continue
                 self.beats[(agent, session)] = now
-            patch = dict(patch)
+            patch = self.placed(state, patch)
             if kind in ('waiting', 'heartbeat'):
                 try:
                     counts = (tokens.session_tokens(agent, session, str(path)) if agent in ('claude', 'codex')
@@ -270,6 +270,7 @@ class Watcher:
                     'session': session, 'from_start': now - info['created'] <= STALE}}
                 state, before = row['state'], json.dumps(row['state'], sort_keys=True)
                 state['cwd'], state['tokens'] = info['cwd'] or state.get('cwd'), info['tokens']
+                state['origin'] = info.get('origin')
                 signals = []
                 for entry in lines.get(session, ()):
                     state['last_at'] = entry['at']
@@ -343,8 +344,13 @@ class Watcher:
             if self.name(agent, state, known[agent].get(state.get('session'))):
                 self.save(path, record)
 
+    @staticmethod
+    def placed(state, patch):
+        where = sources.place(state)
+        return {**patch, 'topic': where} if where else dict(patch)
+
     def name(self, agent, state, title):
-        title = (title or '').strip()[:400]
+        title = sources.masked((title or '').strip())[:400]
         if not title or title == state.get('app_title'):
             return False
         state['title'] = state['app_title'] = title
@@ -355,7 +361,7 @@ class Watcher:
 
     def send(self, agent, state, kind, patch, at=None):
         try:
-            event = report.report(agent, state['session'], kind, patch, cwd=state.get('cwd'), at=at)
+            event = report.report(agent, state['session'], kind, self.placed(state, patch), cwd=state.get('cwd'), at=at)
             state['reported_at'] = max(event['at'], state.get('reported_at', 0))
         except (OSError, ValueError, sqlite3.Error) as error:
             log('report failed', agent, kind, error)

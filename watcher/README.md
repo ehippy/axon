@@ -26,12 +26,14 @@ Line types, session ids, the working folder, timestamps, tool **names**, a turn'
 stop reason, token counts, and Claude Code's own generated session title. Two titles
 live outside the transcript: Codex thread names (`~/.codex/session_index.jsonl`) and the
 Claude desktop app's session titles (`claude-code-sessions/` in its data folder, where
-only the session id and title are used). A user
-message's text is looked at only to tell a typed prompt from an interrupt notice or
-a harness wrapper; it is not kept or sent. Replies, thinking, tool arguments and
+only the session id and title are used). A session with no title goes by the opening words
+of its first prompt: one line, at most 80 characters. Anything that looks like a secret is
+masked in every title first; that is a best effort. No other prompt text is kept or sent. Replies, thinking, tool arguments and
 tool output are skipped. The Hermes and OpenCode databases are opened read-only, and only
-when they changed; the queries select the same kind of fields, never message text. Project and branch come from the folder's git checkout, as
-with hooks. Set `AXON_WATCH_TITLES=0` to keep titles on the host. The opt-in
+when they changed; the queries select the same kind of fields. Project and branch come from the folder's git checkout, as
+with hooks. A session outside a checkout shows its folder's name, or for a Hermes
+chat where it came from. Set `AXON_WATCH_TITLES=app` to send only titles the apps made, never
+prompt words, or `0` to keep all titles on the host. The opt-in
 dashboard chat (`AXON_TRANSCRIPT=claude`) works as before.
 
 ## Compared with the plugins
@@ -42,8 +44,8 @@ researching), tokens, project, branch, the dashboard chat.
 Different:
 
 - **Goal** is the title the app gave the session (the one set in the Claude desktop
-  app, else Claude Code's generated title, or Codex's thread name) rather than one the
-  agent wrote. Nothing reports
+  app, else Claude Code's generated title, or Codex's thread name), or the opening of its first
+  prompt, rather than one the agent wrote. Nothing reports
   `finished` with an outcome or evidence; a finished turn shows as `waiting`.
 - **Approvals.** Transcripts do not record a pending permission prompt, so a session
   waiting on one keeps showing `working` until it continues.

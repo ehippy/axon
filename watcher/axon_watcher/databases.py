@@ -1,8 +1,8 @@
 """Agents that keep sessions in SQLite instead of a transcript file: Hermes and OpenCode.
 
 Databases are opened read-only and only when their files changed. The queries select ids, roles,
-times, finish reasons, tool names, token counts, folders and titles; message text, tool arguments
-and tool output never leave SQLite.
+times, finish reasons, tool names, token counts, folders and titles. The start of an untitled Hermes
+session's first prompt is read to name it; other message text, tool arguments and output never are.
 
 changes() yields (session, line) in order, a line being {'kind': 'user'|'tool'|'end', 'at': seconds}
 with 'id' for a user turn and 'name' for a tool. describe() gives what a session row says now.
@@ -10,6 +10,7 @@ with 'id' for a user turn and 'name' for a tool. describe() gives what a session
 from contextlib import closing
 import os
 from pathlib import Path
+import re
 import sqlite3
 
 from . import sources
@@ -71,11 +72,16 @@ class Hermes:
         return cursor if read == CHUNK else newest, found
 
     def describe(self, db, ids):
-        return {row[0]: {'cwd': row[1], 'title': row[2], 'created': row[3], 'ended': row[4],
+        # Hermes keeps titles unique by appending an id; that part says nothing on a board.
+        return {row[0]: {'cwd': row[1], 'title': re.sub(r' · [0-9a-f]{8,}$', '', row[2] or '') or sources.opening(row[9]),
+                         'origin': row[10], 'created': row[3], 'ended': row[4],
                          'tokens': {'input': row[5] + row[6] + row[7], 'cached': row[6], 'output': row[8]}}
                 for row in db.execute(
                     """SELECT id, cwd, title, started_at, ended_at, COALESCE(input_tokens,0), COALESCE(cache_read_tokens,0),
-                              COALESCE(cache_write_tokens,0), COALESCE(output_tokens,0)
+                              COALESCE(cache_write_tokens,0), COALESCE(output_tokens,0),
+                              CASE WHEN COALESCE(title,'')='' THEN (SELECT substr(content,1,4000) FROM messages m
+                                WHERE m.session_id=sessions.id AND m.role='user' AND COALESCE(m.display_kind,'')=''
+                                ORDER BY m.id LIMIT 1) END, source
                        FROM sessions WHERE id IN (%s)""" % marks(ids), ids)}
 
 

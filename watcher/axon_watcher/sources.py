@@ -1,9 +1,8 @@
 """Turn agent transcript lines into lifecycle signals.
 
 Read from each line: its type, session id, cwd, branch, timestamp, tool names, a turn's
-stop reason, and Claude Code's own generated session title. A user message's text is looked
-at only to tell a typed prompt from an interrupt notice or a harness wrapper; it is never
-kept or sent. Replies, thinking, tool arguments and tool output are passed over.
+stop reason, and the session's title. A session without a title is named by the opening words
+of its first prompt, with secrets masked (see opening()); no other prompt text is kept or sent. Replies, thinking, tool arguments and tool output are passed over.
 
 A parser takes one decoded line and the file's state dict, updates the state, and returns
 a list of (kind, patch, at) signals. The watcher decides which of them are fresh enough to
@@ -12,12 +11,17 @@ send; parsers never report anything themselves.
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 from axon_reporter.report import tool_activity, setting
-from axon_reporter.transcript import WRAPPERS, timestamp
+from axon_reporter.transcript import MASK, WRAPPERS, known_secrets, redact, timestamp
 
 INTERRUPTED = '[Request interrupted by user'
+OPENING = 80  # characters of a first prompt that may name a session
+# Said in prose, as titles and prompts do: "change the password to hunter2", "the PIN is 1234".
+SPOKEN = re.compile(r'(?i)(\b(?:password|passwd|passcode|passphrase|pin|secret|token|api key|credentials?)\b[^.\n]{0,40}?'
+                    r'\s(?:to|is|as|was|with|be)\s+)\S+')
 CODEX_TOOLS = {'function_call', 'custom_tool_call', 'local_shell_call', 'web_search_call', 'tool_search_call'}
 
 
@@ -32,6 +36,45 @@ def codex_home():
 def titles_enabled():
     """Claude's generated title stands in for the goal agents used to write; AXON_WATCH_TITLES=0 keeps it home."""
     return setting('AXON_WATCH_TITLES', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def openings_enabled():
+    """AXON_WATCH_TITLES=app sends the titles apps made, but never words from a prompt."""
+    return titles_enabled() and setting('AXON_WATCH_TITLES', '1').strip().lower() != 'app'
+
+
+def masked(text):
+    """Best effort, for every title: apps write them from the conversation, secrets included."""
+    return SPOKEN.sub(lambda m: m.group(1) + MASK, redact(text, known_secrets()))
+
+
+def opening(text):
+    """The first line of a prompt, masked and cut to a title's length; '' if it says nothing usable."""
+    if not isinstance(text, str) or text.lstrip().startswith(('[{', '{"')) or not openings_enabled():
+        return ''
+    # Mask before cutting, so that half a secret is never left unrecognized.
+    for line in masked(text[:4000]).splitlines():
+        line = ' '.join(line.strip().lstrip('#>*- ').split())
+        if any(c.isalpha() for c in line) and not line.startswith('<'):
+            return line if len(line) <= OPENING else line[:OPENING].rsplit(' ', 1)[0].rstrip(' ,;:.') + '…'
+    return ''
+
+
+def content_text(content):
+    if isinstance(content, str):
+        return content
+    blocks = content if isinstance(content, list) else []
+    return next((b['text'] for b in blocks if isinstance(b, dict) and isinstance(b.get('text'), str) and b['text'].strip()), '')
+
+
+def place(state):
+    """What to show for a session outside any git checkout: its folder's name, else where it came from."""
+    if not state.get('cwd'):
+        return state.get('origin') or ''
+    cwd = Path(state['cwd'])
+    if any((folder / '.git').exists() for folder in (cwd, *cwd.parents)):
+        return ''
+    return 'home folder' if cwd == Path.home() else cwd.name[:400]
 
 
 def claude_desktop_home():
@@ -98,7 +141,7 @@ def when(line, state):
     return state.get('last_at')
 
 
-def user_turn(state, at):
+def user_turn(state, at, text=''):
     first = state.get('from_start') and not state.get('started')
     state['started'] = True
     state['turn'] = 'working'
@@ -107,6 +150,9 @@ def user_turn(state, at):
         patch['branch'] = state['branch'][:200]
     if first and state.get('title') and titles_enabled():
         patch['goal'] = state['title']  # start clears the goal; keep a title that came first
+    # Untitled so far: go by the first prompt, or the first that is more than a "go on".
+    if not state.get('title') and len(state.get('opening', '').split()) < 4 and (words := opening(text)):
+        patch['goal'] = state['opening'] = words
     return [('start' if first else 'progress', patch, at)]
 
 
@@ -129,7 +175,7 @@ def claude_line(line, state):
             state[key] = line[field]
     at = when(line, state)
     if kind == 'ai-title':
-        title = str(line.get('aiTitle') or '').strip()[:400]
+        title = masked(str(line.get('aiTitle') or '').strip())[:400]
         if not title or title == state.get('title') or state.get('app_title'):
             return []
         state['title'] = title
@@ -151,7 +197,7 @@ def claude_line(line, state):
             return waiting(state, at, 'interrupted')
         if text.startswith(WRAPPERS):
             return []
-        return user_turn(state, at)
+        return user_turn(state, at, text)
     if kind == 'assistant':
         tools = [b.get('name') for b in blocks if b.get('type') == 'tool_use']
         if tools:
@@ -187,7 +233,7 @@ def codex_line(line, state):
     if kind == 'event_msg':
         item = payload.get('item') if isinstance(payload.get('item'), dict) else {}
         if kind_of == 'user_message' or kind_of == 'item_completed' and item.get('type') == 'UserMessage':
-            return user_turn(state, at)
+            return user_turn(state, at, payload.get('message') or content_text(item.get('content')))
         if kind_of == 'task_complete':
             return waiting(state, at)
         if kind_of == 'turn_aborted':
@@ -211,14 +257,14 @@ def pi_line(line, state):
                 state[key] = line[field]
         return []
     if kind == 'session_info':  # named with /name; Pi does not title sessions itself
-        title = str(line.get('name') or '').strip()[:400]
+        title = masked(str(line.get('name') or '').strip())[:400]
         if not title or title == state.get('title'):
             return []
         state['title'] = title
         return [('progress', {'goal': title}, at)] if titles_enabled() and state.get('started') else []
     message = line.get('message') if kind == 'message' and isinstance(line.get('message'), dict) else {}
     if message.get('role') == 'user':
-        return user_turn(state, at)
+        return user_turn(state, at, content_text(message.get('content')))
     if message.get('role') != 'assistant':
         return []
     usage = message.get('usage')

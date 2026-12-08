@@ -128,6 +128,45 @@ class WatcherTests(unittest.TestCase):
         self.watcher().once()
         self.assertNotIn('Private title', json.dumps(self.events()))
 
+    def goals(self, *prompts):
+        path = self.claude_file()
+        self.append(path, *(self.prompt(text) for text in prompts))
+        self.watcher().once()
+        return [e['data'].get('goal') for e in self.events()]
+
+    def test_untitled_session_goes_by_its_first_real_prompt(self):
+        long = 'please look at the parser and tell me why the third test fails on linux but never on the mac'
+        self.assertEqual(self.goals('hi', '\n## ' + long + '\nmore ' + SECRET, 'now something else entirely, please'),
+                         ['hi', 'please look at the parser and tell me why the third test fails on linux but…', None])
+
+    def test_opening_words_are_masked_before_they_are_cut(self):
+        goal, = self.goals('x' * 60 + ' use ' + SECRET + ' password=hunter2hunter2')
+        self.assertNotIn('sk-ant', goal)
+        self.assertNotIn('hunter2', goal)
+
+    def test_titles_made_by_apps_are_masked_too(self):
+        self.desktop_title('Change the dashboard password to blue-canoe')
+        self.append(self.claude_file(), self.prompt('set the PIN for the door to 4471 please'),
+                    json.dumps({'type': 'ai-title', 'aiTitle': 'Why the api key is ' + SECRET}) + '\n')
+        self.watcher().once()
+        sent = json.dumps(self.events())
+        self.assertIn('Change the dashboard password to [redacted]', sent)
+        for secret in ('blue-canoe', '4471', SECRET):
+            self.assertNotIn(secret, sent)
+
+    def test_opening_words_can_stay_home(self):
+        os.environ['AXON_WATCH_TITLES'] = 'app'
+        self.append(self.claude_file(), json.dumps({'type': 'ai-title', 'aiTitle': 'Made by the app'}) + '\n')
+        self.assertEqual(self.goals('private words in here'), ['Made by the app'])
+
+    def test_folder_outside_git_is_still_a_place(self):
+        folder = self.root / 'notes'
+        folder.mkdir()
+        self.append(self.claude_file(), self.prompt('go').replace(str(self.project), str(folder)))
+        self.watcher().once()
+        data = self.events()[0]['data']
+        self.assertEqual((data['project'], data['topic']), ('', 'notes'))
+
     def test_interrupt_and_wrappers(self):
         path = self.claude_file()
         self.append(path, self.prompt('go'), self.tool_use('Bash'), self.prompt('[Request interrupted by user for tool use]'),
@@ -272,7 +311,7 @@ class WatcherTests(unittest.TestCase):
         self.append(path, json.dumps({'type': 'ai-title', 'sessionId': CLAUDE_ID, 'aiTitle': 'Generated'}) + '\n')
         self.clock.now += watch.TITLES_EVERY
         watcher.once()
-        self.assertEqual([e['data'].get('goal') for e in self.events()], [None, 'Named in the app'])
+        self.assertEqual([e['data'].get('goal') for e in self.events()], ['go', 'Named in the app'])
         self.assertNotIn(SECRET, json.dumps(self.events()))
 
     def test_app_titles_can_stay_home(self):
@@ -328,7 +367,7 @@ class WatcherTests(unittest.TestCase):
             db.execute('INSERT INTO sessions VALUES(?,?,?,NULL,?,NULL,10,100,0,7)', (name, source, str(self.project), now - 5))
         def say(session, role, finish=None, tools=None, kind=None, at=now):
             db.execute('INSERT INTO messages(session_id,role,content,finish_reason,tool_calls,display_kind,timestamp) VALUES(?,?,?,?,?,?,?)',
-                       (session, role, SECRET, finish, tools, kind, at))
+                       (session, role, 'fix ' + SECRET, finish, tools, kind, at))
         call = json.dumps([{'function': {'name': 'terminal', 'arguments': SECRET}}])
         say('h1', 'user', at=now - 4000)  # history
         for session in ('job', 'sub', 'h1'):
@@ -336,24 +375,25 @@ class WatcherTests(unittest.TestCase):
             say(session, 'assistant', 'tool_calls', call)
         watcher = self.watcher()
         watcher.once()
-        self.assertEqual([(e['kind'], e['data']['activity']) for e in self.events()],
-                         [('progress', 'working'), ('heartbeat', 'running tools')])
+        self.assertEqual([(e['kind'], e['data'].get('activity'), e['data'].get('goal')) for e in self.events()],
+                         [('progress', 'working', None), ('heartbeat', 'running tools', None),
+                          ('progress', None, 'fix [redacted]')])  # untitled: named by its first prompt
         watcher.once()
-        self.assertEqual(len(self.events()), 2)  # unchanged database, nothing repeated
+        self.assertEqual(len(self.events()), 3)  # unchanged database, nothing repeated
         say('h1', 'tool')
         say('h1', 'assistant', 'stop')
         say('h1', 'user', kind='internal_notification')
-        db.execute("UPDATE sessions SET title='Fix the gateway' WHERE id='h1'")
+        db.execute("UPDATE sessions SET title='Fix the gateway · e0c9a8e25b11' WHERE id='h1'")
         watcher = self.watcher()  # the cursor survives a restart
         watcher.once()
-        events = self.events()[2:]
+        events = self.events()[3:]
         self.assertEqual([e['kind'] for e in events], ['waiting', 'progress'])
         self.assertEqual(events[0]['data']['tokens'], {'input': 110, 'cached': 100, 'output': 7})
         self.assertEqual(events[1]['data']['goal'], 'Fix the gateway')
         db.execute('UPDATE sessions SET ended_at=?', (now + 1,))
         watcher.once()
         watcher.once()
-        self.assertEqual(self.kinds()[4:], ['stopped'])
+        self.assertEqual(self.kinds()[5:], ['stopped'])
         self.assertNotIn(SECRET, json.dumps(self.events()))
 
     def opencode(self, table):
