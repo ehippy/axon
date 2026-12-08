@@ -693,7 +693,8 @@ def uninstall(agent, home, apply=False, hermes_command='hermes', run=subprocess.
     plan = {'agent': agent, 'apply': apply, 'settings': None, 'hooks_removed': 0,
             'env_removed': [], 'tables_removed': [], 'env_lines_removed': 0,
             'links_removed': [], 'settings_removed': None, 'writes': [], 'commands': [],
-            'statusline_removed': False, 'files_removed': [], 'rules_lines_removed': 0}
+            'statusline_removed': False, 'files_removed': [], 'rules_lines_removed': 0,
+            'command_failures': []}
     pending = []
     if agent in ('claude', 'codex'):
         settings = home/f'.{agent}'/('hooks.json' if agent == 'codex' else 'settings.json')
@@ -788,6 +789,25 @@ def uninstall(agent, home, apply=False, hermes_command='hermes', run=subprocess.
             mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
             path.write_text(text)
             path.chmod(mode)
+    if agent == 'hermes':
+        search_path = os.environ.get('PATH', '')+os.pathsep+os.pathsep.join(
+            str(home/d) for d in EXTRA_BIN_DIRS)
+        executable = shutil.which(hermes_command, path=search_path)
+        if executable:
+            # Hermes owns its plugin registry, and refuses to disable a plugin it can no
+            # longer find: ask while the symlink is still there.
+            command = [executable, 'plugins', 'disable', 'axon-activity']
+            plan['commands'] = [shlex.join(command)]
+            try:
+                done = run(command, check=False, capture_output=True, text=True, errors='replace')
+                code = getattr(done, 'returncode', 0)
+                output = str(getattr(done, 'stderr', '') or getattr(done, 'stdout', '') or '').strip()
+                failure = f'exit {code}'+(f': {output}' if output else '') if code else None
+            except OSError as error:
+                failure = str(error)
+            # With no link of ours to remove the plugin was already gone, so a refusal is expected.
+            if failure and plan['links_removed']:
+                plan['command_failures'].append(f"{plan['commands'][0]} failed ({failure})")
     for name in plan['links_removed']:
         Path(name).unlink()
     for name in plan['files_removed']:
@@ -795,18 +815,6 @@ def uninstall(agent, home, apply=False, hermes_command='hermes', run=subprocess.
         if path.is_file():
             shutil.copy2(path, backup/path.name)
             path.unlink()
-    if agent == 'hermes':
-        search_path = os.environ.get('PATH', '')+os.pathsep+os.pathsep.join(
-            str(home/d) for d in EXTRA_BIN_DIRS)
-        executable = shutil.which(hermes_command, path=search_path)
-        if executable:
-            # Hermes owns its plugin registry; ask it before the payload disappears.
-            plan['commands'] = [shlex.join([executable, 'plugins', 'disable', 'axon-activity'])]
-            try:
-                run([executable, 'plugins', 'disable', 'axon-activity'], check=False,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
     return plan
 
 
@@ -1039,11 +1047,11 @@ def purge_host(home, archive=None, discard=False, i_am_server=False):
             'reappeared': reappeared_paths(home)}
 
 
-def uninstall_agents(home, agents, apply=False):
+def uninstall_agents(home, agents, apply=False, run=subprocess.run):
     reports, failed = {}, {}
     for agent in agents:
         try:
-            reports[agent] = uninstall(agent, home, apply)
+            reports[agent] = uninstall(agent, home, apply, run=run)
         except Exception as failure:  # noqa: BLE001 — one malformed agent must not stop the rest
             failed[agent] = str(failure)
     return reports, failed
@@ -1074,7 +1082,7 @@ def decommission(home=Path.home(), apply=False, purge=False, archive=None, disca
             if marker.exists():
                 marker.unlink()
                 report.setdefault('opt_in', []).append(str(marker))
-        report['agents'], report['failed'] = uninstall_agents(home, agents, True)
+        report['agents'], report['failed'] = uninstall_agents(home, agents, True, run)
         report['timer'] = uninstall_timer(home, True, system, run)
         report['services'] = uninstall_services(home, True, system, run)
         if purge:
@@ -1085,7 +1093,7 @@ def decommission(home=Path.home(), apply=False, purge=False, archive=None, disca
                     'deleted; an agent session holds Axon in memory. Restart that agent, then remove '
                     'the leftovers by hand')
     else:
-        report['agents'], report['failed'] = uninstall_agents(home, agents, False)
+        report['agents'], report['failed'] = uninstall_agents(home, agents, False, run)
         report['timer'] = uninstall_timer(home, False, system, run)
         if (system or platform.system()) == 'Darwin':
             jobs = launchd_axon_agents(home)
@@ -1103,6 +1111,10 @@ def decommission(home=Path.home(), apply=False, purge=False, archive=None, disca
                                                       'env_lines_removed', 'links_removed', 'settings_removed',
                                                       'statusline_removed', 'files_removed',
                                                       'rules_lines_removed')))
+    report['manual_steps'] += [f'{failure}; remove axon-activity from the enabled plugins in '
+                               '~/.hermes/config.yaml by hand if it is still listed'
+                               for r in report['agents'].values()
+                               for failure in r['command_failures']]
     if not purge:
         report['manual_steps'].append(
             f'journal and payload left in place; rerun with --purge --archive DIR or '

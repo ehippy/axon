@@ -114,8 +114,8 @@ what it would remove. `--apply` backs up every rewritten file to
    hashes that named it, any `~/.codex/hooks/*axon*` script a host wrote by hand, and
    `~/.codex/rules/*.rules` lines that name the payload; Hermes `AXON_*` lines (every other
    line stays) and the plugin symlink in each profile, asking `hermes plugins disable` first
-   when the binary is found; Pi's extension and skill symlinks; OpenCode's plugin and skill
-   symlinks;
+   when the binary is found and listing a failure under `manual_steps`; Pi's extension and
+   skill symlinks; OpenCode's plugin and skill symlinks;
 3. removes the `install-timer` unit, booting it out first (`org.axon.sync` on macOS,
    `axon-sync.timer` on Linux) so the next tick cannot reinstall what was just cleaned;
 4. removes companion jobs it did not install but can prove are Axon's — a launchd agent

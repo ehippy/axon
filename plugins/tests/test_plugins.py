@@ -914,6 +914,60 @@ class UninstallTests(unittest.TestCase):
         self.assertEqual(dotenv.read_text(),
                          'ONE=1\nTWO=2\n# how many taxons per sample\nTHREE=3\n')
 
+    def seed_hermes(self):
+        binary=self.home/'.local/bin/hermes'; binary.parent.mkdir(parents=True)
+        binary.write_text('#!/bin/sh\n'); binary.chmod(0o755)
+        payload=self.home/'.local/share/axon/plugins/hermes'; payload.mkdir(parents=True)
+        link=self.home/'.hermes/plugins/axon-activity'; link.parent.mkdir(parents=True)
+        link.symlink_to(payload)
+        return link
+    def fake_hermes(self,link,seen,code=None):
+        """Like Hermes, refuse a plugin whose directory is gone; `code` forces an exit."""
+        def run(command,**kwargs):
+            if command[1:]!=['plugins','disable','axon-activity']:
+                return subprocess.CompletedProcess(command,0,'','')
+            seen.append(link.exists())
+            status=code if code is not None else 0 if link.exists() else 1
+            return subprocess.CompletedProcess(command,status,
+                                               "No plugin named 'axon-activity'\n" if status else '','')
+        return run
+
+    def test_hermes_disables_the_plugin_while_its_link_still_exists(self):
+        link=self.seed_hermes(); seen=[]; run=self.fake_hermes(link,seen)
+        with patch.dict(os.environ,self.env):
+            planned=manage.uninstall('hermes',self.home,run=run)
+            self.assertEqual((seen,planned['command_failures']),([],[]))
+            self.assertTrue(link.is_symlink(),'a plan removed the link')
+            report=manage.uninstall('hermes',self.home,apply=True,run=run)
+            self.assertEqual((seen,report['command_failures']),([True],[]))
+            self.assertFalse(link.is_symlink())
+            # Hermes refuses the second time, which only says the plugin is already gone.
+            again=manage.decommission(self.home,apply=True,agent='hermes',run=run)
+        self.assertEqual(seen,[True,False])
+        self.assertEqual(again['agents']['hermes']['command_failures'],[])
+        self.assertFalse(any('config.yaml' in step for step in again['manual_steps']))
+
+    def test_a_failed_hermes_disable_is_reported_and_does_not_stop_the_uninstall(self):
+        link=self.seed_hermes(); seen=[]
+        with patch.dict(os.environ,self.env):
+            report=manage.decommission(self.home,apply=True,agent='hermes',
+                                       run=self.fake_hermes(link,seen,code=1))
+        self.assertEqual((seen,report['failed']),([True],{}))
+        self.assertFalse(link.is_symlink())
+        self.assertIn('timer',report)
+        steps=[step for step in report['manual_steps'] if 'config.yaml' in step]
+        self.assertEqual(len(steps),1,report['manual_steps'])
+        self.assertIn("exit 1: No plugin named 'axon-activity'",steps[0])
+
+    def test_a_hermes_that_cannot_start_is_reported_too(self):
+        link=self.seed_hermes()
+        def run(command,**kwargs):
+            raise OSError('bad interpreter')
+        with patch.dict(os.environ,self.env):
+            report=manage.uninstall('hermes',self.home,apply=True,run=run)
+        self.assertIn('bad interpreter',report['command_failures'][0])
+        self.assertFalse(link.is_symlink())
+
     def test_purge_refuses_to_guess_about_the_data_and_the_server(self):
         (self.home/'.local/share/axon').mkdir(parents=True)
         with patch.dict(os.environ,self.env):
