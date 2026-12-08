@@ -47,6 +47,7 @@ WAKE_PATHS = {'pi-native':'pi', 'hermes-native':'hermes', 'opencode-native':'ope
               'codex-queue':'codex', 'claude-resume':'claude', 'claude-listener':'claude',
               'codex-resume':'codex'}
 WAKE_LEASE = 90
+SYNC_CURRENT = 7200  # a plugin sync older than this no longer says anything about the host
 # Host runners resume sessions nothing on the host is running (#18): input for a
 # session with wake consent whose process is gone is handed to that host's runner.
 RESUME_PATHS = {'claude': 'claude-resume', 'codex': 'codex-resume'}
@@ -614,14 +615,16 @@ class Journal(ProjectStore):
 
     def hosts(self, revision=None):
         with self.connect() as db:
-            sync = {r['machine']: dict(r) for r in db.execute('SELECT * FROM host_sync')}
+            # Hosts with plugin hooks sync every few minutes. One that never did, or has stopped, has
+            # no hooks to be behind: it runs the transcript watcher, or is off.
+            sync = {r['machine']: dict(r) for r in db.execute('SELECT * FROM host_sync WHERE at>?', (time.time() - SYNC_CURRENT,))}
             runners = {r['machine']: {'seen_at': r['seen_at'], 'resume_agents': json.loads(r['resume_agents']),
                                       'starts': json.loads(r['starts'])}
                        for r in db.execute('SELECT * FROM host_runners')}
         machines = {s.get('machine') for s in self.sessions() if s.get('machine')} | set(sync) | set(runners)
         return [{'machine': machine, **sync.get(machine, {}),
                  **({'runner': runners[machine]} if machine in runners else {}),
-                 'behind': bool(revision and sync.get(machine, {}).get('synced_revision') != revision)}
+                 'behind': bool(revision and machine in sync and sync[machine]['synced_revision'] != revision)}
                 for machine in sorted(machines)]
 
     def enqueue_job(self, machine, payload):

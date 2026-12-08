@@ -224,6 +224,16 @@ class WebTests(unittest.TestCase):
         self.post('/hosts/sync',{**payload,'ok':False,'error':'sync_failed'},host['credential'])
         self.assertEqual(self.get('/hosts')['hosts'][0]['error'],'sync_failed')
 
+    def test_a_host_without_hooks_is_never_behind(self):
+        self.event(kind='start',machine='watched')
+        host=self.journal.mint_host_credential('switched')
+        self.event(session='two',kind='start',machine='switched')
+        self.post('/hosts/sync',{'synced_revision':'a'*40,'ok':False,'error':'sync_failed'},host['credential'])
+        behind=lambda:{h['machine']:(h['behind'],h.get('ok')) for h in self.journal.hosts('b'*40)}
+        self.assertEqual(behind(),{'watched':(False,None),'switched':(True,0)})
+        with self.journal.connect() as db:db.execute('UPDATE host_sync SET at=at-7201')
+        self.assertEqual(behind(),{'watched':(False,None),'switched':(False,None)})
+
     def test_revocation_during_long_poll_preserves_pending_input(self):
         self.event(kind='start',machine='host-a')
         host=self.journal.mint_host_credential('host-a')
