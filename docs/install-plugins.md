@@ -1,5 +1,9 @@
 # Install agent plugins
 
+For Claude Code and Codex, the [transcript watcher](../watcher/README.md) reports
+the same sessions with nothing installed into the agent. Use one or the other on a
+host, not both.
+
 Build/load just the plugins on agent hosts; no journal server or handset code is
 needed. Follow [the plugin guide](../plugins/README.md) for native packages or the
 managed installer. The reporter can also be installed as a standalone CLI; see

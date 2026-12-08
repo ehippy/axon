@@ -163,7 +163,9 @@ def server_fields(now=None):
         return None
 
 
-def report(agent, raw_session, kind, data, flush=True, cwd=None):
+def report(agent, raw_session, kind, data, flush=True, cwd=None, at=None):
+    """Queue and publish one event. `at` is when it happened (Unix seconds), for callers that
+    read it after the fact, such as the transcript watcher; hooks leave it to the clock."""
     if not raw_session:
         raise ValueError('a stable session identity is required')
     source, session, machine = identity(agent, raw_session)
@@ -179,7 +181,7 @@ def report(agent, raw_session, kind, data, flush=True, cwd=None):
             data['topic'] = label[:400]
         data.update(metadata)
     event = dict(version=1, source=source, session=session, id=uuid.uuid4().hex,
-                 at=time.time(), kind=kind, data={'agent': agent, 'machine': machine, **data})
+                 at=time.time() if at is None else at, kind=kind, data={'agent': agent, 'machine': machine, **data})
     if (chassis := machine_kind()):
         event['data']['machine_kind'] = chassis
     validate(event)
@@ -240,6 +242,14 @@ def approval_gate(agent):
     return 'auto' if agent in AUTO_APPROVING_AGENTS else 'human'
 
 
+def tool_activity(tool_name):
+    """A coarse board label from a tool's name alone; arguments are never read."""
+    tool = str(tool_name or '').lower()
+    return ('editing' if any(x in tool for x in ('edit', 'write', 'patch')) else
+            'running tools' if any(x in tool for x in ('exec', 'bash', 'shell')) else
+            'researching' if any(x in tool for x in ('search', 'web', 'fetch')) else 'working')
+
+
 def hook(data, agent):
     session = data.get('session_id')
     if not session:
@@ -260,10 +270,7 @@ def hook(data, agent):
         patch['activity'] = 'awaiting input'
     elif event in ('PreToolUse', 'PostToolUse'):
         patch['state'] = 'working'
-        tool = str(data.get('tool_name', '')).lower()
-        patch['activity'] = ('editing' if any(x in tool for x in ('edit', 'write', 'patch')) else
-                             'running tools' if any(x in tool for x in ('exec', 'bash', 'shell')) else
-                             'researching' if any(x in tool for x in ('search', 'web', 'fetch')) else 'working')
+        patch['activity'] = tool_activity(data.get('tool_name', ''))
     if event in ('Stop', 'SessionEnd', 'PreToolUse', 'PostToolUse'):
         try:
             from axon_reporter.tokens import session_tokens

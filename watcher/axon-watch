@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Run the Axon transcript watcher from a checkout; needs only the standard library."""
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+for path in ('watcher', 'packages/python/axon_reporter', 'packages/python/axon_protocol'):
+    sys.path.insert(0, str(ROOT / path))
+from axon_watcher.cli import main
+
+sys.exit(main())

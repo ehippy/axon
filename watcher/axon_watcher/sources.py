@@ -1,0 +1,147 @@
+"""Turn agent transcript lines into lifecycle signals.
+
+Read from each line: its type, session id, cwd, branch, timestamp, tool names, a turn's
+stop reason, and Claude Code's own generated session title. A user message's text is looked
+at only to tell a typed prompt from an interrupt notice or a harness wrapper; it is never
+kept or sent. Replies, thinking, tool arguments and tool output are passed over.
+
+A parser takes one decoded line and the file's state dict, updates the state, and returns
+a list of (kind, patch, at) signals. The watcher decides which of them are fresh enough to
+send; parsers never report anything themselves.
+"""
+import os
+from pathlib import Path
+
+from axon_reporter.report import tool_activity, setting
+from axon_reporter.transcript import WRAPPERS, timestamp
+
+INTERRUPTED = '[Request interrupted by user'
+CODEX_TOOLS = {'function_call', 'custom_tool_call', 'local_shell_call', 'web_search_call', 'tool_search_call'}
+
+
+def claude_home():
+    return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+
+
+def codex_home():
+    return Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+
+
+def titles_enabled():
+    """Claude's generated title stands in for the goal agents used to write; AXON_WATCH_TITLES=0 keeps it home."""
+    return setting('AXON_WATCH_TITLES', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def when(line, state):
+    """The line's own time, else the last time seen in the file (some lines carry none)."""
+    at = timestamp(line.get('timestamp'))
+    if at:
+        state['last_at'] = at
+    return state.get('last_at')
+
+
+def user_turn(state, at):
+    first = state.get('from_start') and not state.get('started')
+    state['started'] = True
+    state['turn'] = 'working'
+    patch = {'state': 'working', 'activity': 'working', 'user_turn': True}
+    if state.get('branch'):
+        patch['branch'] = state['branch'][:200]
+    if first and state.get('title') and titles_enabled():
+        patch['goal'] = state['title']  # start clears the goal; keep a title that came first
+    return [('start' if first else 'progress', patch, at)]
+
+
+def waiting(state, at, activity='awaiting input'):
+    if state.get('turn') == 'waiting':
+        return []
+    state['turn'] = 'waiting'
+    return [('waiting', {'activity': activity}, at)]
+
+
+def tool(state, name, at):
+    state['turn'] = 'working'
+    return [('heartbeat', {'state': 'working', 'activity': tool_activity(name)}, at)]
+
+
+def claude_line(line, state):
+    kind = line.get('type')
+    for key, field in (('session', 'sessionId'), ('cwd', 'cwd'), ('branch', 'gitBranch')):
+        if isinstance(line.get(field), str) and line[field] and not line.get('isSidechain'):
+            state[key] = line[field]
+    at = when(line, state)
+    if kind == 'ai-title':
+        title = str(line.get('aiTitle') or '').strip()[:400]
+        if not title or title == state.get('title'):
+            return []
+        state['title'] = title
+        return [('progress', {'goal': title}, at)] if titles_enabled() and state.get('started') else []
+    if line.get('isSidechain') or line.get('isMeta'):
+        return []
+    message = line.get('message') if isinstance(line.get('message'), dict) else {}
+    content = message.get('content')
+    blocks = [{'type': 'text', 'text': content}] if isinstance(content, str) else content if isinstance(content, list) else []
+    blocks = [b for b in blocks if isinstance(b, dict)]
+    if kind == 'user':
+        if any(b.get('type') == 'tool_result' for b in blocks):
+            return []
+        texts = [str(b.get('text') or '') for b in blocks if b.get('type') == 'text']
+        if not texts:
+            return []
+        text = texts[0].lstrip()
+        if text.startswith(INTERRUPTED):
+            return waiting(state, at, 'interrupted')
+        if text.startswith(WRAPPERS):
+            return []
+        return user_turn(state, at)
+    if kind == 'assistant':
+        tools = [b.get('name') for b in blocks if b.get('type') == 'tool_use']
+        if tools:
+            return tool(state, tools[-1], at)
+        if message.get('stop_reason') == 'end_turn':
+            return waiting(state, at)
+        return []
+    if kind == 'system' and line.get('subtype') == 'stop_hook_summary':
+        return waiting(state, at)
+    return []
+
+
+def codex_line(line, state):
+    kind = line.get('type')
+    payload = line.get('payload') if isinstance(line.get('payload'), dict) else {}
+    at = when(line, state)
+    if kind in ('session_meta', 'turn_context'):
+        if kind == 'session_meta' and isinstance(payload.get('id'), str) and payload['id']:
+            state['session'] = payload['id']
+        if isinstance(payload.get('cwd'), str) and payload['cwd']:
+            state['cwd'] = payload['cwd']
+        git = payload.get('git') if isinstance(payload.get('git'), dict) else {}
+        if isinstance(git.get('branch'), str) and git['branch']:
+            state['branch'] = git['branch']
+        return []
+    kind_of = payload.get('type')
+    if kind == 'event_msg':
+        if kind_of == 'user_message':
+            return user_turn(state, at)
+        if kind_of == 'task_complete':
+            return waiting(state, at)
+        if kind_of == 'turn_aborted':
+            return waiting(state, at, 'interrupted')
+        return []
+    if kind == 'response_item' and kind_of in CODEX_TOOLS:
+        return tool(state, payload.get('name') or kind_of, at)
+    return []
+
+
+class Source:
+    def __init__(self, agent, files, parse, session_from_path):
+        self.agent, self.files, self.parse, self.session_from_path = agent, files, parse, session_from_path
+
+
+SOURCES = {
+    # Depth two only: subagent transcripts live one level further down and are not sessions.
+    'claude': Source('claude', lambda: (claude_home() / 'projects').glob('*/*.jsonl'), claude_line,
+                     lambda path: path.stem),
+    'codex': Source('codex', lambda: (codex_home() / 'sessions').rglob('rollout-*.jsonl'), codex_line,
+                    lambda path: path.stem[-36:]),
+}

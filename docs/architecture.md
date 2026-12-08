@@ -2,6 +2,7 @@
 
 ```mermaid
 flowchart LR
+  W[Transcript watcher] -->|Activity v1| M[MQTT broker]
   P[Agent plugins] -->|Activity v1| M[MQTT broker]
   M -->|Activity events| S[Server and SQLite journal]
   S -->|Retained session view| M
@@ -15,7 +16,9 @@ flowchart LR
 
 The protocol package validates events without opening databases, connecting to a
 broker, or importing the server. The reporter builds events, hashes session IDs,
-and queues them in a private local outbox. Plugins translate native lifecycle
+and queues them in a private local outbox. The transcript watcher reads
+Claude Code and Codex transcripts from outside the agent and reports through the same
+reporter, with no hooks or context in the agent. Plugins translate native lifecycle
 hooks and supply explicit reporting guidance. Their built artifacts carry only
 protocol/reporter code.
 

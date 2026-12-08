@@ -1,0 +1,15 @@
+[Unit]
+Description=Axon transcript watcher (reports agent sessions without hooks)
+
+[Service]
+Type=simple
+ExecStart={python} {script} run
+# `claude agents --json` closes ended sessions; the CLI is found on this PATH.
+Environment=PATH={path}
+Restart=always
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

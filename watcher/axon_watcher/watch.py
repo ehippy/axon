@@ -1,0 +1,287 @@
+"""Follow agent transcripts on this host and report their lifecycle to Axon.
+
+Nothing is installed into any agent: no hooks, skills, settings or context. Agents write
+their transcripts as they always do; this process reads them from outside and publishes
+through the same reporter, outbox and identity the plugin hooks used, so the journal,
+dashboard and handset see the same sessions.
+"""
+from contextlib import closing
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+
+from axon_reporter import report, tokens, transcript
+from . import sources
+
+STALE = 900          # a line older than the default lease is history, not activity
+HEARTBEAT = 30       # tool activity: at most one heartbeat per session this often
+LIVENESS_EVERY = 60  # how often open/closed is checked for recent sessions
+KEEPALIVE = 1200     # an idle but open session renews a one-hour lease this often
+RECENT = 86400       # sessions quiet for longer than this are no longer checked
+PLUGIN_MARK = '/.local/share/axon/plugins/'
+
+
+def log(*words):
+    print(time.strftime('%Y-%m-%dT%H:%M:%S'), *words, file=sys.stderr, flush=True)
+
+
+def enabled_agents():
+    names = report.setting('AXON_WATCH_AGENTS', 'claude,codex')
+    return [n for n in (w.strip() for w in names.replace(' ', ',').split(',')) if n in sources.SOURCES]
+
+
+def plugin_hooks_present():
+    """Agents that still run Axon plugin hooks; running both would report every session twice."""
+    found = []
+    for agent, path in (('claude', sources.claude_home() / 'settings.json'),
+                        ('codex', sources.codex_home() / 'hooks.json')):
+        try:
+            if PLUGIN_MARK in path.read_text():
+                found.append(agent)
+        except OSError:
+            pass
+    return found
+
+
+def claude_open_sessions():
+    """Session ids `claude agents --json` lists, or None when the listing is unavailable."""
+    binary = report.setting('AXON_CLAUDE_BIN') or shutil.which('claude')
+    if not binary:
+        return None
+    try:
+        done = subprocess.run([binary, 'agents', '--json'], capture_output=True, text=True, timeout=15,
+                              stdin=subprocess.DEVNULL)
+        listing = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    entries = listing.get('agents') if isinstance(listing, dict) else listing
+    if not isinstance(entries, list):
+        return None
+    return {e.get('sessionId') for e in entries if isinstance(e, dict)}
+
+
+def codex_open(thread):
+    """True while a Codex client holds the thread's writer lock (it flocks it while loaded)."""
+    try:
+        fd = os.open(sources.codex_home() / 'thread-writer-locks' / (thread + '.lock'), os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+class Watcher:
+    def __init__(self, agents=None, clock=time.time, claude_listing=claude_open_sessions, codex_check=codex_open):
+        self.agents = agents if agents is not None else enabled_agents()
+        self.clock, self.claude_listing, self.codex_check = clock, claude_listing, codex_check
+        self.path = report.spool_path().with_name('watcher.sqlite3')
+        fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, agent TEXT, offset INTEGER, state TEXT)')
+            self.files = {row[0]: {'agent': row[1], 'offset': row[2], 'state': json.loads(row[3])}
+                          for row in db.execute('SELECT path, agent, offset, state FROM files')}
+        self.beats = {}
+        self.checked = 0.0
+
+    # -- files -------------------------------------------------------------------------
+
+    def save(self, path, record):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?)',
+                       (path, record['agent'], record['offset'], json.dumps(record['state'])))
+
+    def forget(self, paths):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany('DELETE FROM files WHERE path=?', [(p,) for p in paths])
+        for p in paths:
+            self.files.pop(p, None)
+
+    def discover(self, source, path, size, mtime):
+        """A file first seen while quiet starts at its end; one still being written is read whole,
+        and the staleness check keeps its older lines out of the journal."""
+        state = {'session': source.session_from_path(path)}
+        record = {'agent': source.agent, 'offset': 0, 'state': state}
+        if self.clock() - mtime > STALE:
+            record['offset'] = size
+            self.prime(source, path, state)
+        else:
+            state['from_start'] = True
+        return record
+
+    def prime(self, source, path, state):
+        """Pick up identity and folder from the head of a file we skip into, without reporting."""
+        try:
+            with open(path, 'rb') as handle:
+                for raw in handle.readlines(1 << 20)[:50]:
+                    try:
+                        line = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(line, dict):
+                        source.parse(line, state)
+                    if state.get('cwd'):
+                        break
+        except OSError:
+            pass
+        state.pop('turn', None)
+        state['started'] = True
+
+    def read(self, source, path, record):
+        signals = []
+        with open(path, 'rb') as handle:
+            handle.seek(record['offset'])
+            for raw in handle:
+                if not raw.endswith(b'\n'):
+                    break  # still being written; read it next pass
+                record['offset'] += len(raw)
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(line, dict):
+                    signals.extend(source.parse(line, record['state']))
+        return signals
+
+    # -- reporting -----------------------------------------------------------------------
+
+    def emit(self, agent, path, state, signals):
+        now = self.clock()
+        sent = 0
+        session = state.get('session')
+        if not session:
+            return 0
+        for kind, patch, at in signals:
+            if at is not None and now - at > STALE:
+                continue
+            at = min(at or now, now)
+            if kind == 'heartbeat':
+                if now - self.beats.get((agent, session), 0) < HEARTBEAT:
+                    continue
+                self.beats[(agent, session)] = now
+            patch = dict(patch)
+            if kind in ('waiting', 'heartbeat'):
+                try:
+                    if (counts := tokens.session_tokens(agent, session, str(path))):
+                        patch['tokens'] = counts
+                except Exception:
+                    pass
+            try:
+                report.report(agent, session, kind, patch, cwd=state.get('cwd'), at=at)
+                sent += 1
+            except (OSError, ValueError, sqlite3.Error) as error:
+                log('report failed', agent, kind, error)
+        if sent:
+            state['seen_at'] = now
+            state.pop('closed', None)
+            try:
+                transcript.sync(agent, session, str(path))  # dashboard chat, only if AXON_TRANSCRIPT opts in
+            except Exception:
+                pass
+        return sent
+
+    # -- passes --------------------------------------------------------------------------
+
+    def scan(self):
+        present = set()
+        for agent in self.agents:
+            source = sources.SOURCES[agent]
+            try:
+                paths = list(source.files())
+            except OSError:
+                continue
+            for path in paths:
+                key = str(path)
+                present.add(key)
+                try:
+                    info = path.stat()
+                    record = self.files.get(key)
+                    if record is None:
+                        record = self.files[key] = self.discover(source, path, info.st_size, info.st_mtime)
+                        self.save(key, record)
+                    if info.st_size < record['offset']:
+                        record['offset'] = 0  # rewritten: read again, staleness keeps old lines out
+                        record['state']['from_start'] = False
+                    if info.st_size == record['offset']:
+                        continue
+                    signals = self.read(source, path, record)
+                    self.emit(agent, path, record['state'], signals)
+                    self.save(key, record)
+                except (OSError, sqlite3.Error) as error:
+                    log('skipped', key, error)
+        gone = [p for p, r in self.files.items() if r['agent'] in self.agents and p not in present]
+        if gone:
+            self.forget(gone)
+
+    def liveness(self):
+        """Close sessions whose agent has exited, and keep idle open ones from expiring.
+        A session is only ever closed after it was once seen open, so a listing that does
+        not cover some kind of session can never close it by mistake."""
+        now = self.clock()
+        if now - self.checked < LIVENESS_EVERY:
+            return
+        self.checked = now
+        recent = [(p, r) for p, r in self.files.items()
+                  if not r['state'].get('closed') and now - r['state'].get('seen_at', 0) < RECENT
+                  and r['state'].get('session')]
+        if not recent:
+            return
+        listing = self.claude_listing() if any(r['agent'] == 'claude' for _, r in recent) else None
+        for path, record in recent:
+            state, agent = record['state'], record['agent']
+            if agent == 'claude':
+                if listing is None:
+                    continue
+                alive = state['session'] in listing
+            else:
+                alive = self.codex_check(state['session'])
+            changed = False
+            if alive:
+                if not state.get('seen_live'):
+                    state['seen_live'] = changed = True
+                if state.get('turn') == 'waiting' and now - state.get('kept_at', 0) >= KEEPALIVE:
+                    state['kept_at'] = now
+                    changed = True
+                    self.send(agent, state, 'heartbeat', {'liveness': 'alive', 'lease_seconds': 3600})
+            elif state.get('seen_live'):
+                state['closed'] = changed = True
+                self.send(agent, state, 'stopped', {'activity': 'exited', 'liveness': 'exited'})
+            if changed:
+                self.save(path, record)
+
+    def send(self, agent, state, kind, patch):
+        try:
+            report.report(agent, state['session'], kind, patch, cwd=state.get('cwd'))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            log('report failed', agent, kind, error)
+
+    def once(self):
+        self.scan()
+        self.liveness()
+
+    def run(self, interval=2.0):
+        log('watching', ', '.join(self.agents) or 'nothing', 'from', self.path.parent)
+        if (both := plugin_hooks_present()):
+            log('warning: Axon plugin hooks are still installed for', ', '.join(both),
+                '- sessions will be reported twice; run `manage.py uninstall` for them')
+        while True:
+            try:
+                self.once()
+            except Exception as error:  # one bad pass never stops the watcher
+                log('pass failed', repr(error))
+            time.sleep(interval)
