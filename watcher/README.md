@@ -123,7 +123,10 @@ has no permission checks of its own**, so a reply to Pi can run anything you can
 
 ## Good to know
 
-- **Titles** are the ones the app gave the session, or the opening of its first prompt. A finished
+- **Titles** start as the one the app gave the session, or the opening of its first prompt. With
+  [summaries](#summaries) on, the model retitles a session at the end of a turn once the conversation has
+  moved on, so a chat that opened with a greeting ends up named for what it became. A name you chose stays:
+  Pi's `/name`, or a session you renamed in its app. A finished
   turn shows as `waiting`; nothing reports an outcome or evidence.
 - **Approvals.** Transcripts do not record a pending permission prompt, so a session
   waiting on one keeps showing `working` until it continues.

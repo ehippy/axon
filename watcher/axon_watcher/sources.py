@@ -143,6 +143,13 @@ def when(line, state):
     return state.get('last_at')
 
 
+def shown(state):
+    """The title on the board: a name someone chose, else the model's, else the app's, else the opening."""
+    if state.get('pinned'):
+        return state.get('title') or ''
+    return state.get('made_title') or state.get('title') or state.get('opening') or ''
+
+
 def user_turn(state, at, text=''):
     first = state.get('from_start') and not state.get('started')
     state['started'] = True
@@ -153,7 +160,7 @@ def user_turn(state, at, text=''):
     if state.get('branch'):
         patch['branch'] = state['branch'][:200]
     if first and state.get('title') and titles_enabled():
-        patch['goal'] = state['title']  # start clears the goal; keep a title that came first
+        patch['goal'] = shown(state)  # start clears the goal; keep a title that came first
     # Untitled so far: go by the first prompt, or the first that is more than a "go on".
     if not (state.get('title') or state.get('made_title')) and len(state.get('opening', '').split()) < 4 and (words := opening(text)):
         patch['goal'] = state['opening'] = words
@@ -183,7 +190,8 @@ def claude_line(line, state):
         if not title or title == state.get('title') or state.get('app_title'):
             return []
         state['title'] = title
-        return [('progress', {'goal': title}, at)] if titles_enabled() and state.get('started') else []
+        # Claude titles a session once, from its start: a title the model made since describes it better.
+        return [('progress', {'goal': title}, at)] if titles_enabled() and state.get('started') and not state.get('made_title') else []
     if line.get('isSidechain') or line.get('isMeta'):
         return []
     message = line.get('message') if isinstance(line.get('message'), dict) else {}
@@ -264,7 +272,7 @@ def pi_line(line, state):
         title = masked(str(line.get('name') or '').strip())[:400]
         if not title or title == state.get('title'):
             return []
-        state['title'] = title
+        state['title'], state['pinned'] = title, True  # someone chose it: the model's titles never replace it
         return [('progress', {'goal': title}, at)] if titles_enabled() and state.get('started') else []
     message = line.get('message') if kind == 'message' and isinstance(line.get('message'), dict) else {}
     if message.get('role') == 'user':

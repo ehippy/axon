@@ -648,11 +648,35 @@ class WatcherTests(unittest.TestCase):
         watcher.once()
         self.assertNotIn('Old', json.dumps(self.events()))
 
-    def test_app_titles_win_over_made_ones(self):
-        self.model(self.says('Parser fixed', 'Made up'))
-        self.append(self.claude_file(), self.prompt('fix it'), json.dumps({'type': 'ai-title', 'aiTitle': 'Real title'}) + '\n', self.reply())
-        self.settle(self.watcher())
-        self.assertEqual([v for _, k, v in self.described()], ['fix it', 'Real title', 'Parser fixed'])
+    def test_titles_follow_the_conversation_at_the_end_of_a_turn(self):
+        self.model(self.says('Reading the parser', 'Mid-turn idea'), self.says('Parser fixed', 'Fix the parser'),
+                   self.says('Docs written', 'Fix the parser'), self.says('Lint clean', 'Lint the repo'))
+        path, watcher = self.claude_file(), self.watcher()
+        self.clock.now = int(self.clock.now) - 600
+        self.append(path, self.prompt('hi there', self.clock.now), json.dumps({'type': 'ai-title', 'aiTitle': 'Friendly greeting'}) + '\n')
+        self.clock.now += watch.SUMMARY_FIRST
+        self.settle(watcher)  # working: the line changes, the title waits
+        self.append(path, self.reply(self.clock.now))
+        self.settle(watcher)
+        for text in ('now write the docs', 'and lint it all'):
+            self.clock.now += 5
+            self.append(path, self.prompt(text, self.clock.now), self.reply(self.clock.now + 1))
+            self.settle(watcher)
+        self.assertEqual([v for _, k, v in self.described() if k == 'goal'], ['hi there', 'Friendly greeting', 'Fix the parser', 'Lint the repo'])
+
+    def test_a_name_someone_chose_stays(self):
+        self.model(self.says('Parser fixed', 'Made up'), self.says('Docs written', 'Made up again'))
+        self.desktop_title('First title')
+        path, watcher = self.claude_file(), self.watcher()
+        self.append(path, self.prompt('fix it'), self.reply())
+        self.settle(watcher)
+        self.desktop_title('Renamed by me')
+        self.clock.now += watch.TITLES_EVERY
+        self.append(path, self.prompt('docs'), self.reply())
+        self.settle(watcher)
+        goals = [v for _, k, v in self.described() if k == 'goal']
+        self.assertEqual(goals[-1], 'Renamed by me')
+        self.assertNotIn('Made up again', goals)
 
     def test_a_failing_model_never_stops_reports_and_is_retried_later(self):
         requests = self.model((500, ''), 'no json here', self.says('Parser fixed'))

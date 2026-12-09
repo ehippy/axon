@@ -391,7 +391,7 @@ class Watcher:
             self.summarizing.add(key)
             self.summarizer.ask({'agent': record['agent'], 'key': key, 'session': state['session'], 'at': now,
                                  'waiting': state['turn'] == 'waiting', 'moment': self.moment(state),
-                                 'title': state.get('title') or state.get('made_title')})
+                                 'title': sources.shown(state)})
 
     @staticmethod
     def moment(state):
@@ -406,7 +406,11 @@ class Watcher:
             state['status'], state['asks'] = status, asks
             patch = {'step': status, 'needs_you': asks} if job['waiting'] else {'step': status}
             self.send(job['agent'], state, 'heartbeat', patch, state.get('reported_at'))
-        if title and title != state.get('made_title') and not state.get('title') and sources.openings_enabled():
+        # Titles follow the conversation: apps name a session once, from its first words. A new one is
+        # taken only at the end of a turn, so it does not flicker, and never over a name someone chose.
+        named = state.get('title') or state.get('made_title')
+        if title and title != sources.shown(state) and not state.get('pinned') and sources.openings_enabled() \
+                and (job['waiting'] or not named):
             state['made_title'] = title
             self.send(job['agent'], state, 'progress', {'goal': title}, state.get('reported_at'))
 
@@ -419,7 +423,11 @@ class Watcher:
         title = sources.masked((title or '').strip())[:400]
         if not title or title == state.get('app_title'):
             return False
+        if state.get('app_title'):
+            state['pinned'] = True  # apps title a session once: a later change is someone renaming it
         state['title'] = state['app_title'] = title
+        if state.get('made_title') and not state.get('pinned'):
+            return True  # a first app title after the model's, which has seen more of the conversation
         # Dated like the last report: a name is not activity, and must not outrun lines still to be read.
         at = state.get('reported_at') or max(state.get('seen_at', 0), state.get('kept_at', 0))
         self.send(agent, state, 'progress', {'goal': title}, at)
