@@ -22,7 +22,9 @@ No reporter, handset, or plugin installation is needed on this host.
 The read API defaults to `127.0.0.1:8510`. Set broker host and port with
 `AXON_BROKER` / `AXON_PORT`, or `--broker` / `--broker-port`; CLI flags win.
 Use `--listen`, `--port`, `--db`, `--retention-days` (default 30; 0 disables
-retention), and `--no-mqtt` as needed. Database paths belong in local deployment
+retention), and `--no-mqtt` as needed. Ferried [media](../watcher/README.md#media) is kept
+for `--media-days` (default 7) within `--media-mb` of disk (default 1024, oldest go first), in a
+`<db>.media` folder beside the database. Database paths belong in local deployment
 configuration. The service unit explicitly chooses a private state directory.
 
 For systemd, create a dedicated `axon` account and install the server virtualenv
@@ -121,6 +123,12 @@ in `web/icons`) marks each host's reported `machine_kind`. It polls every
 five seconds; paging into older timeline events pauses refresh until you click
 Refresh. Heartbeats are hidden by default. Session links encode source and
 session in the URL fragment, so dashboards can link directly to a session.
+
+Hosts that ferry [media](../watcher/README.md#media) add pictures: a board tile shows its
+session's newest one, the session's conversation shows each where it happened, Today shows
+the last day's, and **Media** shows them all within the time horizon. Files are served from
+`/media/<sha256>` only with the type their own bytes prove; an SVG gets a sandboxing
+Content-Security-Policy, so it cannot run script on the dashboard's origin.
 
 `--no-web` disables browser assets while preserving the JSON API. No CDN, frontend
 build step, or extra service is needed. The UI uses the server's existing listen

@@ -38,7 +38,7 @@ def works(root):
     """One pass of the version in this checkout over the real transcripts, with its own state and nowhere to send."""
     with tempfile.TemporaryDirectory() as home:
         env = {**os.environ, 'AXON_ACTIVITY_HOME': home, 'AXON_MOSQUITTO_PUB': os.path.join(home, 'none'),
-               'AXON_SUMMARY_URL': '', 'AXON_TRANSCRIPT': ''}
+               'AXON_SUMMARY_URL': '', 'AXON_TRANSCRIPT': '', 'AXON_MEDIA': ''}
         try:
             return subprocess.run([sys.executable, str(root / 'watcher/axon-watch'), 'once'], env=env, timeout=120,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0

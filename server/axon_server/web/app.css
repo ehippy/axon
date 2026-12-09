@@ -139,3 +139,11 @@ body[data-view=today] .horizon-filter{display:none}
 .session-card.asks{border-color:#5d4e2c}.asks-label{font:500 10px var(--mono);color:var(--amber)}
 .project-digest{margin:0 0 16px}
 .detail-step{font-size:15px;line-height:1.5;color:var(--muted);margin:8px 0 0}.detail-step.asks{color:var(--amber)}
+
+.card-media{position:relative;margin:4px 0 12px;border-radius:6px;overflow:hidden;border:1px solid var(--edge);background:#0d0f0e;max-height:168px}.card-thumb{display:block;width:100%;max-height:168px;object-fit:cover;object-position:top}.media-count{position:absolute;right:8px;bottom:8px;font:11px var(--mono);background:rgba(17,19,18,.85);border:1px solid var(--edge);border-radius:10px;padding:1px 7px;color:var(--muted)}
+.media-file{display:flex;flex-direction:column;justify-content:center;gap:2px;padding:14px 16px;min-height:72px;color:var(--muted);overflow-wrap:anywhere}.media-file strong{font:11px var(--mono);letter-spacing:1.5px;color:var(--accent)}
+.media-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:18px;margin-bottom:28px}.media-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px;margin-bottom:12px}.today-media{margin-top:40px}
+.media-tile{margin:0;border:1px solid var(--edge);border-radius:8px;background:var(--panel);overflow:hidden;display:flex;flex-direction:column}.media-open{display:block;background:#0d0f0e;aspect-ratio:4/3;overflow:hidden}.media-open .media-thumb{display:block;width:100%;height:100%;object-fit:cover;object-position:top}.media-open .media-file{height:100%}
+.media-caption{display:grid;gap:2px;padding:10px 12px 12px;min-width:0}.media-label{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.media-session{border:0;background:transparent;padding:0;text-align:left;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.media-session:hover{color:var(--accent)}.media-meta{font-size:12px;color:var(--dim)}
+.chat-media-bubble{padding:6px}.chat-media{display:block;border-radius:9px;overflow:hidden}.chat-media .media-thumb{display:block;max-width:min(420px,100%);max-height:320px;object-fit:contain}.chat-media-bubble .chat-text{margin:6px 6px 2px}
+@media(max-width:430px){.rail nav{gap:0}.rail .nav-button{padding:5px 3px}.rail .nav-count{margin-left:1px}}

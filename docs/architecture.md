@@ -18,7 +18,8 @@ broker, or importing the server. The reporter builds events, hashes session IDs,
 and queues them in a private local outbox. The transcript watcher reads
 agents' own session files (Claude Code, Codex, Hermes, OpenCode, Pi) from outside the agent and reports through the same
 reporter, with no hooks or context in the agent. It can also resume a session to
-deliver a reply, if the host allows it.
+deliver a reply, if the host allows it. With `AXON_MEDIA` it uploads files sessions shared and
+their newest screenshots over HTTP with the host's credential; pictures never travel over MQTT.
 
 The server owns durable history, retention, duplicate handling, current-session
 projection, and lease expiry. It consumes activity events and publishes a
