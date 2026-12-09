@@ -679,7 +679,9 @@ class WatcherTests(unittest.TestCase):
     def test_context_keeps_the_newest_words_within_bounds(self):
         found = [('user', 'first')] + [('assistant', '%d ' % i + 'word ' * 400) for i in range(20)] + [('tool', 'Bash'), ('user', 'last')]
         text = summary.context(found)
-        self.assertTrue(text.endswith('TOOLS USED: Bash\n\nOWNER: last'))
+        self.assertTrue(text.endswith('TOOLS USED: Bash\n\n' + summary.TURN + '\n\nOWNER: last'))
+        found += [('assistant', 'a frog joke'), ('user', 'older?')][:1]
+        self.assertTrue(summary.context(found).endswith(summary.TURN + '\n\nOWNER: last\n\nAGENT: a frog joke'))
         self.assertNotIn('first', text)
         self.assertLess(len(text), summary.CONTEXT + 500)
         self.assertEqual(summary.context([('tool', 'Bash')]), '')
