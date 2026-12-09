@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from importlib.resources import files
 import argparse
+import base64
 import hmac
 import hashlib
 import json
@@ -41,6 +42,37 @@ MESSAGE_LIMIT = 4000
 TRANSCRIPT_TEXT_LIMIT = 8000
 TRANSCRIPT_BATCH = 200
 TRANSCRIPT_ROLES = ('user', 'assistant')
+# Pictures and files a host chose to ferry (AXON_MEDIA): what agents shared, and what they last saw.
+# Stored as files named by content, served only with their checked type, and kept briefly.
+MEDIA_KINDS = ('shared', 'screenshot')
+MEDIA_LIMIT = 8 << 20
+MEDIA_CAPTION = 400
+MEDIA_LIST = 500
+MEDIA_DIGEST = re.compile(r'[0-9a-f]{64}')
+MEDIA_NAME = re.compile(r'[^/\\\0]{1,200}')
+
+
+def media_type(data):
+    """The type a file's own first bytes prove, or None: a host's word for it is never enough."""
+    head = data[:1024]
+    if head.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if head.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if head.startswith((b'GIF87a', b'GIF89a')):
+        return 'image/gif'
+    if head[:4] == b'RIFF' and head[8:12] == b'WEBP':
+        return 'image/webp'
+    if head.startswith(b'%PDF-'):
+        return 'application/pdf'
+    if head[4:8] == b'ftyp':
+        return 'video/quicktime' if head[8:10] == b'qt' else 'video/mp4'
+    if head.startswith(b'\x1a\x45\xdf\xa3'):
+        return 'video/webm'
+    text = head.lstrip(b'\xef\xbb\xbf \t\r\n')
+    if text.startswith((b'<svg', b'<?xml')) and b'<svg' in head:
+        return 'image/svg+xml'
+    return None
 CLAIM_WAIT_LIMIT = 55
 STREAM_PING = 15
 UPDATE_UNIT = 'axon-update.service'
@@ -98,13 +130,17 @@ def server_revision():
 
 
 class Journal(ProjectStore):
-    def __init__(self, path, retention_days=30, transcript_days=7):
+    def __init__(self, path, retention_days=30, transcript_days=7, media_days=7, media_bytes=1 << 30):
         if type(retention_days) is not int or retention_days < 0:
             raise ValueError('retention_days must be a nonnegative integer')
         if type(transcript_days) is not int or transcript_days < 1:
             raise ValueError('transcript_days must be a positive integer')
         self.retention_days = retention_days
         self.transcript_days = transcript_days
+        if type(media_days) is not int or media_days < 1 or type(media_bytes) is not int or media_bytes < MEDIA_LIMIT:
+            raise ValueError('media_days must be positive and media_bytes at least one file')
+        self.media_days, self.media_bytes = media_days, media_bytes
+        self.media_dir = Path(path).with_name(Path(path).name + '.media')
         self.path = str(path)
         self.inbox = threading.Condition()
         self.changes = threading.Condition()
@@ -137,6 +173,11 @@ class Journal(ProjectStore):
                 source TEXT, session TEXT, id TEXT, at REAL, role TEXT, text TEXT,
                 PRIMARY KEY(source, session, id));
               CREATE INDEX IF NOT EXISTS transcript_session ON transcript(source, session, at);
+              CREATE TABLE IF NOT EXISTS media (
+                source TEXT, session TEXT, id TEXT, at REAL, kind TEXT, caption TEXT, name TEXT,
+                mime TEXT, size INTEGER, digest TEXT, PRIMARY KEY(source, session, id));
+              CREATE INDEX IF NOT EXISTS media_session ON media(source, session, at);
+              CREATE INDEX IF NOT EXISTS media_age ON media(at);
               CREATE TABLE IF NOT EXISTS message_claims (
                 message_id TEXT PRIMARY KEY, token TEXT, until_at REAL, path TEXT);
               CREATE TABLE IF NOT EXISTS host_credentials (
@@ -190,6 +231,8 @@ class Journal(ProjectStore):
         with self.connect() as db:
             # Conversation text expires on its own shorter clock, even with history kept forever.
             db.execute('DELETE FROM transcript WHERE at < ?', (now - self.transcript_days * 86400,))
+            db.execute('DELETE FROM media WHERE at < ?', (now - self.media_days * 86400,))
+        self.trim_media()
         if not self.retention_days:
             return {'events': 0, 'sessions': 0}
         cutoff = now - self.retention_days * 86400
@@ -594,6 +637,104 @@ class Journal(ProjectStore):
                               (source, session, limit)).fetchall()
         return [dict(r) for r in reversed(rows)]
 
+    def add_media(self, source, session, credential, payload):
+        """Keep one picture or file from the host that owns the session; a resent one is ignored."""
+        if not isinstance(payload, dict):
+            raise ValueError('invalid media')
+        ident, at, kind = payload.get('id'), payload.get('at'), payload.get('kind')
+        caption, name = payload.get('caption') or '', payload.get('name') or ''
+        if not (isinstance(ident, str) and IDENTITY.fullmatch(ident) and type(at) in (int, float) and math.isfinite(at)
+                and kind in MEDIA_KINDS and isinstance(caption, str) and len(caption) <= MEDIA_CAPTION
+                and isinstance(name, str) and (not name or MEDIA_NAME.fullmatch(name)) and isinstance(payload.get('data'), str)):
+            raise ValueError('invalid media')
+        try:
+            data = base64.b64decode(payload['data'], validate=True)
+        except ValueError:
+            raise ValueError('invalid media data') from None
+        mime = media_type(data)
+        if not data or len(data) > MEDIA_LIMIT or mime is None:
+            raise ValueError('unsupported media')
+        digest = hashlib.sha256(data).hexdigest()
+        with self.connect() as db:
+            self.claim_machine(db, credential, source, session)
+            if db.execute('SELECT 1 FROM media WHERE source=? AND session=? AND id=?', (source, session, ident)).fetchone():
+                return {'added': 0}
+            path = self.media_path(digest)
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                partial = path.with_name(path.name + '.part')
+                partial.write_bytes(data)
+                partial.replace(path)
+            db.execute('INSERT INTO media VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (source, session, ident, float(at), kind, caption, name, mime, len(data), digest))
+        self.trim_media()
+        self.changed()
+        return {'added': 1, 'url': '/media/' + digest}
+
+    def media_path(self, digest):
+        return self.media_dir / digest[:2] / digest
+
+    @staticmethod
+    def media_row(row):
+        item = dict(row)
+        item['url'] = '/media/' + item.pop('digest')
+        return item
+
+    def media(self, source=None, session=None, since=None, limit=MEDIA_LIST):
+        """Media newest first: one session's, or every session's since a time (the gallery)."""
+        where, values = [], []
+        if source is not None:
+            where.append('source=? AND session=?'); values += [source, session]
+        if since is not None:
+            where.append('at>=?'); values.append(float(since))
+        sql = 'SELECT source,session,id,at,kind,caption,name,mime,size,digest FROM media'
+        sql += (' WHERE ' + ' AND '.join(where) if where else '') + ' ORDER BY at DESC, rowid DESC LIMIT ?'
+        with self.connect() as db:
+            return [self.media_row(r) for r in db.execute(sql, (*values, max(1, min(int(limit), MEDIA_LIST))))]
+
+    def media_latest(self):
+        """Per session: how many media it has and its newest, for the board's cards."""
+        with self.connect() as db:
+            rows = db.execute('''SELECT m.source,m.session,m.id,m.at,m.kind,m.caption,m.name,m.mime,m.size,m.digest,c.n
+                                 FROM media m JOIN (SELECT source,session,COUNT(*) n,MAX(at) newest FROM media GROUP BY source,session) c
+                                 ON m.source=c.source AND m.session=c.session AND m.at=c.newest ORDER BY m.rowid''').fetchall()
+        latest = {}
+        for row in rows:
+            item = self.media_row({k: row[k] for k in row.keys() if k != 'n'})
+            latest[(row['source'], row['session'])] = {'count': row['n'], 'latest': item}
+        return latest
+
+    def media_file(self, digest):
+        """(bytes, type, name) for a stored file, or None."""
+        if not MEDIA_DIGEST.fullmatch(digest or ''):
+            return None
+        with self.connect() as db:
+            row = db.execute('SELECT mime,name FROM media WHERE digest=? LIMIT 1', (digest,)).fetchone()
+        if not row:
+            return None
+        try:
+            return self.media_path(digest).read_bytes(), row['mime'], row['name']
+        except OSError:
+            return None
+
+    def trim_media(self):
+        """Drop the oldest media past the size budget, then files nothing refers to any more."""
+        with self.connect() as db:
+            total = db.execute('SELECT COALESCE(SUM(size),0) FROM (SELECT digest, MAX(size) size FROM media GROUP BY digest)').fetchone()[0]
+            while total > self.media_bytes:
+                oldest = db.execute('SELECT rowid, digest, size FROM media ORDER BY at, rowid LIMIT 1').fetchone()
+                db.execute('DELETE FROM media WHERE rowid=?', (oldest['rowid'],))
+                if not db.execute('SELECT 1 FROM media WHERE digest=?', (oldest['digest'],)).fetchone():
+                    total -= oldest['size']
+            kept = {r[0] for r in db.execute('SELECT DISTINCT digest FROM media')}
+        try:
+            stored = list(self.media_dir.glob('*/*'))
+        except OSError:
+            return
+        for path in stored:
+            if path.name not in kept and not (path.name.endswith('.part') and time.time() - path.stat().st_mtime < 300):
+                path.unlink(missing_ok=True)
+
     def mint_host_credential(self, machine):
         if not isinstance(machine, str) or not MACHINE.fullmatch(machine):
             raise ValueError('invalid machine')
@@ -972,7 +1113,8 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
                 if url.path == '/health':
                     data = {'ok': True, 'retention_days': journal.retention_days, 'protocol': capabilities(),
                             'host_claims': {'enrollment': True, 'required': not allow_legacy_claims, 'wake_leases':True},
-                            'host_jobs': True, 'host_resume': sorted(RESUME_PATHS), 'transcript_days': journal.transcript_days}
+                            'host_jobs': True, 'host_resume': sorted(RESUME_PATHS), 'transcript_days': journal.transcript_days,
+                            'media_days': journal.media_days}
                 elif url.path == '/resources':
                     data = {'resources': journal.resources()}
                 elif url.path == '/resources/tokens':
@@ -990,7 +1132,9 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
                 elif url.path == '/sessions':
                     queued = journal.queued()
                     activity = journal.activity_times()
-                    data = {'sessions': [{**s, 'activity_at': activity.get((s['source'], s['session']), s['updated_at']), 'queued_messages': queued.get((s['source'], s['session']), 0)}
+                    media = journal.media_latest()
+                    data = {'sessions': [{**s, 'activity_at': activity.get((s['source'], s['session']), s['updated_at']), 'queued_messages': queued.get((s['source'], s['session']), 0),
+                                          **({'media': media[(s['source'], s['session'])]} if (s['source'], s['session']) in media else {})}
                                          for s in journal.sessions(filters)]}
                 elif url.path == '/hosts':
                     data = {'hosts': journal.hosts(update_status(updater).get('commit') if updater else None)}
@@ -1009,6 +1153,13 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
                     data = {'messages': journal.messages(parts[0], parts[1]), 'input': bool(token)}
                 elif parts and parts[2] == 'transcript':
                     data = {'messages': journal.transcript(parts[0], parts[1])}
+                elif parts and parts[2] == 'media':
+                    data = {'media': journal.media(parts[0], parts[1])}
+                elif url.path == '/media':
+                    data = {'media': journal.media(since=float(filters['since']) if 'since' in filters else None,
+                                                   limit=int(filters.get('limit', MEDIA_LIST)))}
+                elif url.path.startswith('/media/'):
+                    self.media_file(url.path[len('/media/'):]); return
                 elif url.path == '/events':
                     events = journal.events(filters)
                     data = {'events': events, 'next_after': max(e['seq'] for e in events) if events else int(filters.get('after', 0))}
@@ -1023,6 +1174,21 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
                 self.end_headers(); self.wfile.write(body)
             except (ValueError, TypeError):
                 self.send_error(400, 'Invalid query')
+        def media_file(self, digest):
+            found = journal.media_file(digest)
+            if not found:
+                self.send_error(404); return
+            body, mime, name = found
+            self.send_response(200)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(len(body)))
+            safe = ''.join(c for c in name if c.isalnum() or c in '._- ')[:120] or digest[:12]
+            self.send_header('Content-Disposition', 'inline; filename="%s"' % safe)
+            # Named by content, so it never changes; an SVG opened on its own may not run script here.
+            self.cache = 'private, max-age=31536000, immutable'
+            if mime == 'image/svg+xml':
+                self.send_header('Content-Security-Policy', 'sandbox')
+            self.end_headers(); self.wfile.write(body)
         def authorized(self, disabled):
             # Input and deploys make things act, so they always need the configured token.
             if not token:
@@ -1156,7 +1322,7 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers(); self.wfile.write(body); return
             parts = session_path(url.path)
-            if not parts or parts[2] not in ('messages', 'inbox/claim', 'inbox/wake/claim', 'inbox/wake/ack', 'archive', 'wake', 'transcript'):
+            if not parts or parts[2] not in ('messages', 'inbox/claim', 'inbox/wake/claim', 'inbox/wake/ack', 'archive', 'wake', 'transcript', 'media'):
                 self.send_error(501); return
             try:
                 if parts[2] in ('messages', 'archive', 'wake'):
@@ -1184,6 +1350,10 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
                         length=int(self.headers.get('Content-Length',0))
                         if not 0<length<=TRANSCRIPT_BATCH*(4*TRANSCRIPT_TEXT_LIMIT+512):raise ValueError('invalid body')
                         data,status=journal.add_transcript(parts[0],parts[1],credential,json.loads(self.rfile.read(length))),200
+                    elif parts[2]=='media':
+                        length=int(self.headers.get('Content-Length',0))
+                        if not 0<length<=MEDIA_LIMIT*4//3+4096:raise ValueError('invalid body')
+                        data,status=journal.add_media(parts[0],parts[1],credential,json.loads(self.rfile.read(length))),200
                     elif parts[2]=='inbox/wake/ack':
                         length=int(self.headers.get('Content-Length',0))
                         if not 0<length<=16384:raise ValueError('invalid body')
@@ -1236,7 +1406,8 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
 
         def end_headers(self):
             self.send_header('X-Axon-Version', revision)
-            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Cache-Control', getattr(self, 'cache', None) or 'no-store')
+            self.cache = None
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
@@ -1550,6 +1721,8 @@ def main():
     p.add_argument('--port', type=int, default=8510)
     p.add_argument('--retention-days', type=int, default=30, help='History lifetime in days (default 30; 0 disables cleanup)')
     p.add_argument('--transcript-days', type=int, default=7, help='Lifetime of shared conversation text in days (default 7)')
+    p.add_argument('--media-days', type=int, default=7, help='Lifetime of ferried pictures and files in days (default 7)')
+    p.add_argument('--media-mb', type=int, default=1024, help='Disk budget for ferried media in MB; the oldest go first (default 1024)')
     p.add_argument('--no-mqtt', action='store_true')
     p.add_argument('--no-web', action='store_true', help='Disable the browser UI')
     p.add_argument('--require-host-credentials', action='store_true',
@@ -1587,6 +1760,8 @@ def main():
         p.error('--retention-days must be nonnegative')
     if args.transcript_days < 1:
         p.error('--transcript-days must be at least 1')
+    if args.media_days < 1 or args.media_mb < 8:
+        p.error('--media-days must be at least 1 and --media-mb at least 8')
     try:
         inference = inference_endpoints(args.inference)
     except ValueError as exc:
@@ -1606,7 +1781,7 @@ def main():
     token = Path(args.input_token_file).read_text().strip() if args.input_token_file else None
     if args.input_token_file and len(token or '') < 16:
         p.error('--input-token-file must hold a token of at least 16 characters')
-    journal = Journal(args.db, args.retention_days, args.transcript_days)
+    journal = Journal(args.db, args.retention_days, args.transcript_days, args.media_days, args.media_mb << 20)
     stop = threading.Event()
     maintenance = threading.Thread(target=maintain, args=(journal, stop), daemon=True)
     maintenance.start()

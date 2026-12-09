@@ -58,6 +58,32 @@ again. Titles the app made are kept, and `AXON_WATCH_TITLES=app` or `0` also tur
 A slow or failing model never delays a report: requests run one at a time in the background, a
 failure is logged once, and the next try comes a minute later.
 
+## Media
+
+Off by default. With media on, the dashboard shows what Claude Code sessions show you: files they
+hand you with `SendUserFile`, and the newest picture they looked at (browser, simulator and desktop
+screenshots, images they read). In `~/.config/axon/env`:
+
+```sh
+AXON_MEDIA=shared,screenshots       # or all, or just one of them
+```
+
+It uses the host's credential, like replies: run `axon-watch enroll` if the host has none, then
+restart the service and look for `ferrying` in the log.
+
+- **Shared files** are read from disk as soon as their line appears, before a scratchpad is
+  cleared. Only pictures (PNG, JPEG, GIF, WebP, SVG), PDFs and videos (MP4, WebM, MOV) up to 8 MB
+  go; anything else an agent shares stays on the host. The caption goes along, masked like titles.
+- **Screenshots** come out of the transcript itself. A turn can take dozens, so the first goes at
+  once, then at most one a minute per session, and the last one when the turn ends.
+- Like everything else the watcher reports, nothing older than 15 minutes is sent, so turning it
+  on does not upload history.
+
+**What leaves the host.** Pixels cannot be masked the way text is: whatever was on screen, a
+password field or a private message included, goes to the server as it was. Turn on `shared`
+alone if that matters on this host. The server keeps media for a week by default and checks each
+file's type from its bytes.
+
 ## Replies
 
 Off by default. With replies on, a message written in a session's details on the dashboard continues

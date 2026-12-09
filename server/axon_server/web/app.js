@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const PAGE = 50;
 const ACTIVE = ['working', 'waiting', 'blocked'];
 const LABEL = {working:'Working', waiting:'Waiting', blocked:'Blocked', finished:'Finished', stopped:'Stopped', interrupted:'Interrupted', lost_contact:'Lost contact', exited:'Exited'};
-const state = {compose:null, drafts:{}, starting:null, startDraft:{}, startJobs:{}, folds:{}, view:'today', filter:'', sessions:[], events:[], before:null, more:false, selected:null, detailEvents:[], detailMessages:[], detailTranscript:[], detailScroll:'', detailBefore:null, detailMore:false, synced:null, live:false, request:0, detailRequest:0};
+const state = {compose:null, drafts:{}, starting:null, startDraft:{}, startJobs:{}, folds:{}, view:'today', filter:'', sessions:[], events:[], before:null, more:false, selected:null, detailEvents:[], detailMessages:[], detailTranscript:[], detailMedia:[], media:[], detailScroll:'', detailBefore:null, detailMore:false, synced:null, live:false, request:0, detailRequest:0};
 let timer;
 function workTitle(row) { return row.goal || row.title || row.step || row.outcome || row.topic || agentName(row)+' on '+hostName(row); }
 const loadedVersion=document.documentElement.dataset.axonVersion;
@@ -441,6 +441,43 @@ function fold(id, label, className='') {
   box.addEventListener('toggle',()=>{state.folds[id]=box.open;});
   box.append(node('summary','',label));return box;
 }
+// Pictures and files hosts ferried from their sessions (AXON_MEDIA), always served from this origin.
+function mediaLabel(item) { return item.caption || item.name || (item.kind==='screenshot' ? 'Screenshot' : 'Shared file'); }
+function mediaThumb(item, className) {
+  if (item.mime.startsWith('image/')) { const img=node('img',className);img.src=item.url;img.alt=mediaLabel(item);img.loading='lazy';img.decoding='async';return img; }
+  if (item.mime.startsWith('video/')) { const video=node('video',className);video.src=item.url;video.muted=true;video.preload='metadata';video.setAttribute('aria-label',mediaLabel(item));return video; }
+  const file=node('span',className+' media-file');file.append(node('strong','',item.mime==='application/pdf' ? 'PDF' : 'File'),node('span','',item.name || mediaLabel(item)));return file;
+}
+function mediaLink(item, className) {
+  const link=node('a',className);link.href=item.url;link.target='_blank';link.rel='noopener';link.title=mediaLabel(item);
+  link.append(mediaThumb(item,'media-thumb'));return link;
+}
+function sessionOf(item) { return state.sessions.find(row=>row.source===item.source && row.session===item.session); }
+function mediaTile(item, row) {
+  const tile=node('figure','media-tile '+agentClass(row||{}));tile.append(mediaLink(item,'media-open'));
+  const caption=node('figcaption','media-caption'), open=node('button','media-session',row ? workTitle(row) : 'Session #'+item.session.slice(0,8));open.type='button';
+  open.addEventListener('click',()=>openSession(row || item));
+  const meta=node('span','media-meta');
+  if (row) meta.append(node('span','agent-label',agentName(row)),document.createTextNode(' on '+hostName(row)+' · '));
+  meta.append(node('span','',item.kind==='screenshot' ? 'seen' : 'shared'),document.createTextNode(' · '),ago(item.at,'media-time'));
+  if (item.caption || item.name) caption.append(node('span','media-label',mediaLabel(item)));
+  caption.append(open,meta);tile.append(caption);return tile;
+}
+// The media of the sessions the filters show, newest first.
+function filteredMedia(seconds) {
+  const shown=new Map(filteredSessions(seconds).map(row=>[key(row),row]));
+  return state.media.filter(item=>shown.has(key(item)) && (!seconds || item.at>=Date.now()/1000-seconds)).map(item=>[item,shown.get(key(item))]);
+}
+function mediaView(container) {
+  const items=filteredMedia($('period').value==='all' ? null : Number($('period').value));
+  $('result-count').textContent=count(items.length,'item');
+  if (!items.length) { container.append(empty('Nothing shown yet','Set AXON_MEDIA on a host to ferry what its agents share and see. Widen the time horizon to look further back.')); return; }
+  let day='', grid;
+  for (const [item,row] of items) {
+    if (date(item.at)!==day) {day=date(item.at);container.append(node('div','day-heading',day));grid=node('div','media-grid');container.append(grid);}
+    grid.append(mediaTile(item,row));
+  }
+}
 function card(row, grouped=false) {
   const button = node('button','session-card '+agentClass(row)); button.type='button'; button.dataset.sessionKey=key(row);
   const top=node('div','card-top'), identity=node('h2','agent-identity');
@@ -459,7 +496,13 @@ function card(row, grouped=false) {
   if (!grouped) button.append(top);
   button.classList.toggle('grouped-card',grouped);
   button.setAttribute('aria-label',agentName(row)+' on '+hostName(row)+': '+(row.project || 'Unassigned project')+' — '+(workTitle(row))+' — '+LABEL[label]+' — '+row.session.slice(0,8));
-  button.append(project,node('h3','work-title',workTitle(row)),node('p','card-step',detail || 'No further update reported.'),bottom);
+  button.append(project,node('h3','work-title',workTitle(row)),node('p','card-step',detail || 'No further update reported.'));
+  if (row.media) {
+    const strip=node('div','card-media');strip.append(mediaThumb(row.media.latest,'card-thumb'));
+    if (row.media.count>1) strip.append(node('span','media-count','+'+(row.media.count-1)));
+    button.append(strip);
+  }
+  button.append(bottom);
   button.addEventListener('click',()=>openSession(row));
   const shell=node('div','card-shell'+(state.compose===key(row)?' composing':''));shell.dataset.composeKey=key(row);
   const frame=node('div','card-frame'), tools=node('div','card-tools');
@@ -721,6 +764,14 @@ function todayView(container) {
   if (day.childElementCount) columns.append(day);
   columns.classList.toggle('single',columns.childElementCount<2);
   container.append(columns);
+  const shown=filteredMedia(DAY);
+  if (shown.length) {
+    const section=node('section','today-section today-media'), heading=node('h3','today-heading','Shown in the last 24 hours');
+    heading.append(node('span','today-count',shown.length));section.append(heading);
+    const strip=node('div','media-strip');shown.slice(0,8).forEach(([item,row])=>strip.append(mediaTile(item,row)));section.append(strip);
+    if (shown.length>8) {const all=node('button','text-button','See all '+shown.length+' →');all.type='button';all.addEventListener('click',()=>{state.view='media';$('period').value=String(DAY);filtersChanged();scrollTo(0,0);});section.append(all);}
+    container.append(section);
+  }
 }
 function projectDigest(project) {
   const digest=digestFor('projects',d=>d.id===project.id);
@@ -912,8 +963,8 @@ function render() {
   $('heartbeat-control').hidden=state.view!=='timeline';
   $('lifecycle-control').hidden=state.view!=='timeline';
   $('nav-search').classList.toggle('has-query',!!$('search').value.trim());
-  $('page-title').textContent=state.view==='today' ? 'Today' : state.view==='now' ? 'Live board' : state.view==='projects' ? 'Projects' : 'Timeline';
-    $('page-subtitle').textContent=state.view==='today' ? 'What needs you, what is running, what got done.' : state.view==='now' ? 'Hosts → agents → work.' : state.view==='projects' ? 'Repositories, worktrees and activity across hosts.' : 'Reported work, across hosts, agents and projects.';
+  $('page-title').textContent=state.view==='today' ? 'Today' : state.view==='now' ? 'Live board' : state.view==='projects' ? 'Projects' : state.view==='media' ? 'Media' : 'Timeline';
+    $('page-subtitle').textContent=state.view==='today' ? 'What needs you, what is running, what got done.' : state.view==='now' ? 'Hosts → agents → work.' : state.view==='projects' ? 'Repositories, worktrees and activity across hosts.' : state.view==='media' ? 'What agents shared and what they last saw.' : 'Reported work, across hosts, agents and projects.';
   $('result-count').hidden=state.view==='now';
   document.querySelector('.section-heading').hidden=state.view==='today' || state.view==='now' && !state.filter;
   const container=$('activity');container.classList.toggle('board',state.view==='now');
@@ -943,6 +994,8 @@ function render() {
     $('load-more').hidden=true;
   } else if(state.view==='projects') {
     projectView(container);
+  } else if(state.view==='media') {
+    mediaView(container);$('load-more').hidden=true;
   } else {
     $('result-count').textContent=state.events.length+' events';
     let day='';
@@ -968,12 +1021,14 @@ async function refresh() {
   state.refreshing=true;
   try {
     const since=$('period').value==='all'?0:Math.floor(Date.now()/1000-Number($('period').value));
-    const [sessions, events, resources, hosts, projects, digests] = await Promise.all([api('/sessions'),state.view==='timeline' ? api('/events',timelineParams()) : Promise.resolve(null),api('/resources').catch(()=>null),api('/hosts').catch(()=>null),api('/projects',new URLSearchParams({since:String(since)})).catch(()=>null),api('/digests').catch(()=>null)]);
+    const [sessions, events, resources, hosts, projects, digests, media] = await Promise.all([api('/sessions'),state.view==='timeline' ? api('/events',timelineParams()) : Promise.resolve(null),api('/resources').catch(()=>null),api('/hosts').catch(()=>null),api('/projects',new URLSearchParams({since:String(since)})).catch(()=>null),api('/digests').catch(()=>null),
+      ['today','media'].includes(state.view) ? api('/media',new URLSearchParams({since:String(state.view==='today' ? Math.floor(Date.now()/1000-DAY) : since),limit:'500'})).catch(()=>null) : Promise.resolve(null)]);
     if (request!==state.request) return;
     state.sessions=sessions.sessions;
     if(hosts) state.hosts=hosts.hosts;
     if(projects) state.projects=projects.projects;
     if(digests) state.digests=digests;
+    if(media) state.media=media.media;
     if(resources) state.resources=resources.resources;
     renderResources(state.resources);
     if (!state.historyAt) loadHistory();
@@ -1035,6 +1090,14 @@ function chatSaid(entry, row, first) {
   const time=node('time','chat-meta',clock(entry.at));time.title=new Date(entry.at*1000).toLocaleString();
   item.append(bubble,time);return item;
 }
+function chatMedia(entry, row, first) {
+  const identity={agent:row.agent}, item=node('article','chat-item '+agentClass(identity));
+  if (first) item.append(node('span','chat-sender',agentName(identity)));
+  const bubble=node('div','chat-bubble chat-media-bubble');bubble.append(mediaLink(entry,'chat-media'));
+  if (entry.caption || entry.name) bubble.append(node('p','chat-text',mediaLabel(entry)));
+  const time=node('time','chat-meta',(entry.kind==='screenshot' ? 'seen' : 'shared')+' · '+clock(entry.at));time.title=new Date(entry.at*1000).toLocaleString();
+  item.append(bubble,time);return item;
+}
 function chatMessage(message, first) {
   const item=node('article','chat-item mine'+(message.delivered_at?' delivered':''));
   if (first) item.append(node('span','chat-sender','You'));
@@ -1049,14 +1112,15 @@ function chatLog(row) {
   const oldest=state.detailMore && state.detailEvents.length ? state.detailEvents.at(-1).at : -Infinity;
   const spoken=state.detailTranscript.length>0;
   const items=[...state.detailEvents.map(event=>({at:event.at,event})),...state.detailMessages.filter(message=>message.at>=oldest).map(message=>({at:message.at,message})),
-    ...state.detailTranscript.filter(entry=>entry.at>=oldest).map(entry=>({at:entry.at,said:entry}))].sort((a,b)=>a.at-b.at);
+    ...state.detailTranscript.filter(entry=>entry.at>=oldest).map(entry=>({at:entry.at,said:entry})),
+    ...state.detailMedia.filter(item=>item.at>=oldest).map(item=>({at:item.at,media:item}))].sort((a,b)=>a.at-b.at);
   if (!items.length) log.append(node('p','chat-empty','No retained activity for this session yet.'));
   let day='', sender='';
   for (const item of items) {
     if (date(item.at)!==day) {day=date(item.at);sender='';log.append(node('div','chat-day',day));}
     if (item.event && spoken) {log.append(chatStatus(item.event));continue;}
     const who=item.message || item.said?.role==='user' ? 'you' : 'agent';
-    log.append(item.message ? chatMessage(item.message,sender!==who) : item.said ? chatSaid(item.said,row,sender!==who) : chatEvent(item.event,row,sender!==who));sender=who;
+    log.append(item.message ? chatMessage(item.message,sender!==who) : item.said ? chatSaid(item.said,row,sender!==who) : item.media ? chatMedia(item.media,row,sender!==who) : chatEvent(item.event,row,sender!==who));sender=who;
   }
   return log;
 }
@@ -1108,7 +1172,7 @@ function renderDetail(row) {
 }
 function growComposer() { const text=$('message-text');text.style.height='auto';if (text.scrollHeight) text.style.height=text.scrollHeight+2+'px'; }
 async function openSession(row) {
-  state.selected={source:row.source,session:row.session};state.detailEvents=[];state.detailBefore=null;state.detailMore=false;state.detailRendered='';state.detailMessages=[];state.detailTranscript=[];
+  state.selected={source:row.source,session:row.session};state.detailEvents=[];state.detailBefore=null;state.detailMore=false;state.detailRendered='';state.detailMessages=[];state.detailTranscript=[];state.detailMedia=[];
   $('message-text').value=restoredDraft && key(restoredDraft)===key(row) ? restoredDraft.text : '';restoredDraft=null;$('message-status').textContent='';$('session-input').hidden=true;
   $('detail-content').replaceChildren(node('h2','','Loading session…'));
   if (!$('session-dialog').open) $('session-dialog').showModal();
@@ -1121,15 +1185,16 @@ async function loadDetail(older) {
   if ($('raw-events').checked) params.set('exclude_kind','heartbeat');else params.set('meaningful','1');
   if (older && state.detailBefore) params.set('before',String(state.detailBefore));
   try {
-    const [sessions,events,inbox,said]=await Promise.all([api('/sessions',new URLSearchParams(selected)),api('/events',params),
-      api(sessionPath(selected)+'/messages').catch(()=>null),api(sessionPath(selected)+'/transcript').catch(()=>null)]);
+    const [sessions,events,inbox,said,shown]=await Promise.all([api('/sessions',new URLSearchParams(selected)),api('/events',params),
+      api(sessionPath(selected)+'/messages').catch(()=>null),api(sessionPath(selected)+'/transcript').catch(()=>null),
+      api(sessionPath(selected)+'/media').catch(()=>null)]);
     if (request!==state.detailRequest || !state.selected || key(selected)!==key(state.selected)) return;
     if (!older && state.detailEvents.length>100) return; // keep an explicitly paged history stable
     state.detailEvents=older ? state.detailEvents.concat(events.events) : events.events;
-    state.detailBefore=events.next_before;state.detailMore=events.events.length===100;state.detailMessages=inbox?.messages || [];state.detailTranscript=said?.messages || [];
+    state.detailBefore=events.next_before;state.detailMore=events.events.length===100;state.detailMessages=inbox?.messages || [];state.detailTranscript=said?.messages || [];state.detailMedia=shown?.media || [];
     if (older) state.detailScroll='older';
     const row=sessions.sessions[0] || {...selected,goal:'Session not in current projection',effective_state:'lost_contact'};
-    const snapshot=JSON.stringify({row,events:state.detailEvents,messages:state.detailMessages,said:state.detailTranscript,raw:$('raw-events').checked});
+    const snapshot=JSON.stringify({row,events:state.detailEvents,messages:state.detailMessages,said:state.detailTranscript,media:state.detailMedia,raw:$('raw-events').checked});
     renderInput(row,inbox);growComposer(); // first, so the composer's height is settled before the log scrolls
     if (snapshot!==state.detailRendered) { state.detailRendered=snapshot;renderDetail(row); }
     state.detailScroll='';
@@ -1187,7 +1252,7 @@ function readRoute() {
   // One-tap setup: any #...&token=... link stores the token and vanishes from the URL (fragments
   // never reach the server, so it leaves no trail) — no typing required on phones.
   if (params.get('token')) { storeToken(params.get('token')); history.replaceState(null,'',location.pathname); }
-  state.view=['now','timeline','projects'].includes(params.get('view'))?params.get('view'):'today';state.filter=ACTIVE.includes(params.get('state'))?params.get('state'):'';
+  state.view=['now','timeline','projects','media'].includes(params.get('view'))?params.get('view'):'today';state.filter=ACTIVE.includes(params.get('state'))?params.get('state'):'';
   $('search').value=params.get('search')||'';
   const horizon=params.get('period')||'3600';
   $('period').value=[...$('period').options].some(option=>option.value===horizon)?horizon:'3600';

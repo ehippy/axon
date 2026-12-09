@@ -17,7 +17,7 @@ import sys
 import time
 
 from axon_reporter import report, tokens, transcript
-from . import databases, reply, sources, summary, update
+from . import databases, media, reply, sources, summary, update
 
 STALE = 900          # a line older than the default lease is history, not activity
 HEARTBEAT = 30       # tool activity: at most one heartbeat per session this often
@@ -92,7 +92,7 @@ def codex_open(thread):
 
 class Watcher:
     def __init__(self, agents=None, clock=time.time, claude_listing=claude_open_sessions, codex_check=codex_open,
-                 summarizer=None):
+                 summarizer=None, ferry=None):
         self.agents = agents if agents is not None else enabled_agents()
         self.clock, self.claude_listing, self.codex_check = clock, claude_listing, codex_check
         self.path = report.spool_path().with_name('watcher.sqlite3')
@@ -108,6 +108,8 @@ class Watcher:
         self.stamps, self.complaints = {}, {}
         self.summarizer = summarizer or summary.Summarizer.configured()
         self.summarizing, self.summary_pause = set(), 0.0
+        self.ferry = ferry if ferry is not None else media.Ferry.configured(log, clock=clock)
+        self.found = []  # media the file being read holds, for the ferry
 
     # -- files -------------------------------------------------------------------------
 
@@ -166,6 +168,8 @@ class Watcher:
                     continue
                 if isinstance(line, dict):
                     signals.extend(source.parse(line, record['state']))
+                    if self.ferry and source.agent == 'claude' and (b'"image"' in raw or b'SendUserFile' in raw):
+                        self.found.extend(media.claude(line, record['state'], record['state'].get('last_at')))
         return signals
 
     # -- reporting -----------------------------------------------------------------------
@@ -236,8 +240,11 @@ class Watcher:
                         record['state']['from_start'] = False
                     if info.st_size == record['offset']:
                         continue
+                    self.found = []
                     signals = self.read(source, path, record)
                     self.emit(agent, path, record['state'], signals)
+                    if self.ferry:
+                        self.ferry.offer(agent, record['state'], self.found, ended=any(s[0] == 'waiting' for s in signals))
                     self.save(key, record)
                 except (OSError, sqlite3.Error) as error:
                     log('skipped', key, error)
@@ -427,6 +434,8 @@ class Watcher:
 
     def once(self):
         self.scan()
+        if self.ferry:
+            self.ferry.tick()
         self.titles()
         self.liveness()
         self.summaries()
