@@ -132,5 +132,12 @@ journal on Linux (`journalctl --user -u axon-watch`) and
 `~/.local/state/axon/watch.log` on macOS. Read positions are kept in
 `~/.local/state/axon/watcher.sqlite3`.
 
-To update: `git -C "$SRC" pull --ff-only`, then restart the service
+With `AXON_WATCH_UPDATE=1` in `~/.config/axon/env` the watcher keeps itself up to date. Every
+10 minutes it asks the server which commit it has deployed (`GET /update`, so the server needs its
+[automatic updates](../docs/install-server.md#automatic-updates)), which means one that passed CI.
+It takes that commit from its own clone's `origin`, only if it is on `main` and ahead of the running
+one. The new version first has to get through one pass without reporting anything; if it cannot,
+the clone goes back and the old version keeps running. A clone with local changes is left alone.
+
+To update by hand: `git -C "$SRC" pull --ff-only`, then restart the service
 (`systemctl --user restart axon-watch` or `launchctl kickstart -k gui/$(id -u)/org.axon.watch`).
