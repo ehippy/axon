@@ -77,8 +77,16 @@ class UpdateTests(unittest.TestCase):
         self.commit('server/axon_server/journal.py','two')
         self.assertEqual(self.run_update(ci='pending'),'pending')
         self.assertEqual(self.run_update(ci='failed'),'failed')
-        self.assertEqual(self.run_update(ci='passed'),'current')
+        self.assertEqual(self.run_update(ci='failed'),'failed')
         self.assertEqual(self.live(),'0.3.0-'+self.first[:7]);self.assertEqual(self.restarts,[])
+
+    def test_commit_whose_ci_rerun_passes_is_deployed(self):
+        head=self.commit('server/axon_server/journal.py','flaky')
+        self.assertEqual(self.run_update(ci='failed'),'failed')
+        self.assertEqual(self.run_update(ci='passed'),'deployed')
+        self.assertEqual(self.live(),'0.3.0-'+head[:7])
+        state=json.loads((self.root/'update-state.json').read_text())
+        self.assertNotIn('failed',state);self.assertNotIn('failed_by',state)
 
     def test_unhealthy_release_switches_back(self):
         head=self.commit('server/axon_server/journal.py','broken')

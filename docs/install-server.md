@@ -54,7 +54,7 @@ A host that runs the server as a systemd user service can follow `main` on its o
 at the live one, which is what the user unit's `ExecStart` runs. Every five minutes
 it fetches the branch and, for a commit that changes the server or protocol package:
 
-1. waits until every GitHub check on that commit passed (a failed commit is never deployed);
+1. waits until every GitHub check on that commit passed (a failed commit waits, and deploys if a rerun passes);
 2. builds a fresh release virtualenv and backs up the database with SQLite's backup API;
 3. switches `current`, restarts `axon-server` and waits for `/health`;
 4. switches back to the previous release if the server does not answer, and skips that commit.

@@ -184,7 +184,9 @@ def update(args, ci=ci_state, check=healthy, restart_unit=restart):
             state.update(commit=head, seen=head, release=(root/'current').resolve().name)
             save_state(root, state)
         return 'current'
-    if head in (state.get('seen'), state.get('failed')):
+    # A commit that broke on this host stays refused. One refused only for CI is asked about again, so a job
+    # rerun after a flake (a cancelled runner, say) still reaches the host once it passes.
+    if head == state.get('seen') or head == state.get('failed') and state.get('failed_by') != 'ci':
         return 'current'
     server = touches_server(mirror, current, head)
     # The updater replaces itself too, so its own changes wait for CI like the server's.
@@ -194,9 +196,10 @@ def update(args, ci=ci_state, check=healthy, restart_unit=restart):
             log(f'{head[:7]}: waiting for CI')
             return 'pending'
         if result == 'failed':
-            state['failed'] = head
-            save_state(root, state)
-            log(f'{head[:7]}: CI failed, not deploying')
+            if state.get('failed') != head:
+                state.update(failed=head, failed_by='ci')
+                save_state(root, state)
+                log(f'{head[:7]}: CI failed, not deploying until it passes')
             return 'failed'
     if not server:
         state.update(commit=head, seen=head)
@@ -215,12 +218,13 @@ def update(args, ci=ci_state, check=healthy, restart_unit=restart):
             point(root, previous)
             restart_unit(args.unit)
         shutil.rmtree(release, ignore_errors=True)
-        state['failed'] = head
+        state.update(failed=head, failed_by='health')
         save_state(root, state)
         return 'rolled back'
     state.update(commit=head, seen=head, release=release.name, backup=str(copy) if copy else None,
                  previous=previous.name if previous else None, deployed_at=time.time())
     state.pop('failed', None)
+    state.pop('failed_by', None)
     save_state(root, state)
     prune(root, args.keep, args.backups, args.db)
     install_self(args, mirror, head)
