@@ -533,8 +533,8 @@ class WatcherTests(unittest.TestCase):
         watcher.once()
 
     @staticmethod
-    def says(status, title=''):
-        return 'Sure:\n' + json.dumps({'status': status, 'title': title})
+    def says(status, title='', **more):
+        return 'Sure:\n' + json.dumps({'status': status, 'title': title, **more})
 
     def described(self):
         return [(e['kind'], k, e['data'][k]) for e in self.events() for k in ('step', 'goal') if k in e['data']]
@@ -597,6 +597,17 @@ class WatcherTests(unittest.TestCase):
         self.settle(self.watcher())
         self.assertEqual(len(requests), 1)
         self.assertIn(('heartbeat', 'step', 'Parser fixed'), self.described())
+
+    def test_a_question_is_told_from_a_finished_turn(self):
+        self.model(self.says('Needs a choice', needs_answer=True), self.says('All done', needs_answer='yes'))
+        path, watcher = self.claude_file(), self.watcher()
+        self.append(path, self.prompt('fix the parser in this repo', self.clock.now - 9), self.reply(self.clock.now - 8))
+        self.settle(watcher)
+        self.append(path, self.prompt('the first', self.clock.now - 7), self.reply(self.clock.now - 6))
+        self.settle(watcher)
+        self.assertEqual([(e['data']['step'], e['data'].get('needs_you')) for e in self.events() if 'step' in e['data']],
+                         [('Needs a choice', True), ('', None), ('All done', False)])
+        self.assertTrue(all(e['data']['watched'] for e in self.events()))
 
     def test_an_answer_about_an_earlier_turn_is_dropped(self):
         self.model(self.says('Old news', 'Old'))

@@ -101,8 +101,15 @@ the loopback API should use a secured tunnel; reads have no authentication.
 ## Browser UI
 
 Open `http://127.0.0.1:8510/` on the server, or forward that loopback port over
-SSH and open the forwarded local address. The packaged UI offers Now,
-a filterable event timeline, and session details with evidence. The board groups
+SSH and open the forwarded local address. It opens on **Today**: first the sessions
+that asked you something, then what is being worked on, then what each project
+received in the last 24 hours, with agents' work outside any project beside it. The
+questions need the watcher's [summaries](../watcher/README.md#summaries) and the
+bullets need [digests](digests.md); without them Today goes by session titles. A
+question stays until it is answered, the session closes or is archived, or a day passes.
+
+Beside it are the board, a filterable event timeline with the sessions' status lines,
+projects, and session details with evidence. The board groups
 live reporting sessions by host, then agent, with a separate tile for each
 source/session pair. Tile order is stable across activity updates. Agent identity
 colors follow the handset palette; status dots separately indicate work state.
@@ -132,7 +139,9 @@ Heartbeat renewals update freshness without changing this ordering. Activity is
 ranked in one-minute buckets with deterministic ties to avoid noisy reshuffling.
 
 Hosts occupy side-by-side board columns when space permits. Agent groups and
-session tiles stack vertically inside each host; narrow screens stack hosts.
+session tiles stack vertically inside each host; narrow screens stack hosts. Hosts with
+a live session come first, and ended sessions are folded under their agent. Sessions
+reported by the watcher show no message controls, since nothing could deliver a message.
 
 ## Session input
 

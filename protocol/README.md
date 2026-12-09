@@ -28,7 +28,10 @@ most 500 characters. Lease seconds must be an integer between 30 and 3600
 (default 900). Optional `machine_kind` is `laptop`, `desktop`, or `server`;
 servers older than this field reject events that carry it, so upgrade the server
 before reporters. Optional `listening_until` is a Unix time until which an idle
-session accepts dashboard input (`0` when it stops listening). Field limits and exact validation live in the dependency-free
+session accepts dashboard input (`0` when it stops listening). Optional `needs_you` says whether
+a waiting session asked its owner something (`true`) or merely finished its turn (`false`); a new
+turn clears it. Optional `watched` marks a session reported from outside its agent, which cannot
+take dashboard input. Field limits and exact validation live in the dependency-free
 [Python contract](../packages/python/axon_protocol/axon_protocol/__init__.py).
 
 States are working, waiting, blocked, finished, stopped, interrupted. Duplicate
@@ -38,7 +41,9 @@ nonterminal sessions project as `lost_contact`, without implying success/failure
 
 The retained view is `{ "version": 1, "sessions": [...] }`. Rows carry source,
 session, current semantic fields, state, effective_state, fresh, lease_seconds,
-and updated_at. Terminal rows remain queryable; the display view includes only
+and updated_at. In a row `needs_you` is the server's conclusion and present only when true: the
+session asked something, is blocked, or awaits a person's approval, and has not been answered,
+closed or archived for up to a day. Terminal rows remain queryable; the display view includes only
 the last 24 hours. The handset recomputes stale active leases on replay and
 rejects unsupported view versions. See [fixtures](fixtures/) and contract tests.
 

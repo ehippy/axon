@@ -13,7 +13,7 @@ TERMINAL = {'finished', 'stopped', 'interrupted'}
 MACHINE_KINDS = {'laptop', 'desktop', 'server'}
 # Data keys this version understands; FIELDS are the free-text ones among them.
 DATA_FIELDS = set(FIELDS) | {'state', 'evidence', 'lease_seconds', 'machine_kind', 'listening_until', 'user_turn', 'tokens',
-                             'liveness', 'liveness_at', 'approval_gate'}
+                             'liveness', 'liveness_at', 'approval_gate', 'needs_you', 'watched'}
 LIVENESS = {'alive', 'exited'}
 # Who resolves a raised permission prompt: 'human' means a person must answer before the
 # session continues; 'auto' means the agent's own approver does and nobody is needed.
@@ -70,8 +70,9 @@ def validate(v):
                               or any(type(n) is not int or not 0 <= n < 10**13 for n in tokens.values())
                               or tokens['cached'] > tokens['input']):
         raise ValueError('invalid tokens')
-    if 'user_turn' in patch and type(patch['user_turn']) is not bool:
-        raise ValueError('invalid user_turn')
+    for key in ('user_turn', 'needs_you', 'watched'):
+        if key in patch and type(patch[key]) is not bool:
+            raise ValueError('invalid ' + key)
     listening = patch.get('listening_until', 0)
     if isinstance(listening, bool) or not isinstance(listening, (int, float)) or not 0 <= listening <= time.time() + 86400:
         raise ValueError('invalid listening_until')

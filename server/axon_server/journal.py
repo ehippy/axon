@@ -48,6 +48,7 @@ WAKE_PATHS = {'pi-native':'pi', 'hermes-native':'hermes', 'opencode-native':'ope
               'codex-queue':'codex', 'claude-resume':'claude', 'claude-listener':'claude',
               'codex-resume':'codex'}
 WAKE_LEASE = 90
+NEEDS_YOU = 86400    # an unanswered question is worth raising this long
 SYNC_CURRENT = 7200  # a plugin sync older than this no longer says anything about the host
 # Host runners resume sessions nothing on the host is running (#18): input for a
 # session with wake consent whose process is gone is handed to that host's runner.
@@ -254,12 +255,15 @@ class Journal(ProjectStore):
                 return True  # historical arrival must not roll current state backwards
             current = json.loads(prior['payload']) if prior else {'source': v['source'], 'session': v['session']}
             if v['kind'] == 'start':
-                for key in ('goal', 'step', 'outcome', 'evidence', 'blocker'):
+                for key in ('goal', 'step', 'outcome', 'evidence', 'blocker', 'watched'):
                     current.pop(key, None)
             # A fresh user turn may restore a session; replays and background activity cannot.
             if patch.get('user_turn') is True:
                 db.execute('DELETE FROM session_archives WHERE source=? AND session=? AND archived_at<?',
                            (v['source'], v['session'], v['at']))
+            # Whatever it asked is answered once it works again.
+            if v['kind'] == 'start' or patch.get('user_turn') is True or patch.get('state') == 'working':
+                current.pop('needs_you', None)
             # Fields from a newer reporter stay in the stored event but never reach session state.
             current.update({k: value for k, value in known_data(patch).items() if k != 'user_turn'})
             if 'liveness' in patch:
@@ -386,6 +390,10 @@ class Journal(ProjectStore):
                     item['blocked_on'] = 'automation'
                 else:
                     item['blocked_on'] = 'human' if gate == 'human' else 'automation'
+            if not self.needs_you(item):
+                item.pop('needs_you', None)
+            else:
+                item['needs_you'] = True
             if filters.get('project') and filters['project'] not in (item.get('project'),item.get('project_key'),item.get('project_id'),label):
                 continue
             if any(item.get(k if k != 'state' else 'effective_state') != v for k, v in filters.items() if k in ('source', 'session', 'agent', 'machine', 'state')):
@@ -394,6 +402,16 @@ class Journal(ProjectStore):
                 continue
             result.append(item)
         return result
+
+    @staticmethod
+    def needs_you(item):
+        """Is someone's answer holding this session up? A question outlives the session's lease:
+        agents that never report closing lose contact after 15 minutes, still waiting."""
+        if item.get('archived_at') is not None or time.time() - item['updated_at'] > NEEDS_YOU:
+            return False
+        if item['effective_state'] == 'blocked' or item['effective_state'] == 'waiting' and item.get('blocked_on') == 'human':
+            return True
+        return bool(item.get('needs_you')) and item['state'] == 'waiting' and not item['exited']
 
     def ingest_resource(self, snapshot):
         value = validate_resource(snapshot)

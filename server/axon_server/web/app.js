@@ -3,9 +3,9 @@ const $ = id => document.getElementById(id);
 const PAGE = 50;
 const ACTIVE = ['working', 'waiting', 'blocked'];
 const LABEL = {working:'Working', waiting:'Waiting', blocked:'Blocked', finished:'Finished', stopped:'Stopped', interrupted:'Interrupted', lost_contact:'Lost contact', exited:'Exited'};
-const state = {compose:null, drafts:{}, starting:null, startDraft:{}, startJobs:{}, view:'now', filter:'', sessions:[], events:[], before:null, more:false, selected:null, detailEvents:[], detailMessages:[], detailTranscript:[], detailScroll:'', detailBefore:null, detailMore:false, synced:null, live:false, request:0, detailRequest:0};
+const state = {compose:null, drafts:{}, starting:null, startDraft:{}, startJobs:{}, folds:{}, view:'today', filter:'', sessions:[], events:[], before:null, more:false, selected:null, detailEvents:[], detailMessages:[], detailTranscript:[], detailScroll:'', detailBefore:null, detailMore:false, synced:null, live:false, request:0, detailRequest:0};
 let timer;
-function workTitle(row) { return row.goal || row.title || row.step || row.outcome || row.topic || 'Work session'; }
+function workTitle(row) { return row.goal || row.title || row.step || row.outcome || row.topic || agentName(row)+' on '+hostName(row); }
 const loadedVersion=document.documentElement.dataset.axonVersion;
 const RELOAD_STATE='axon:reload-state';
 let restoredDraft=null;
@@ -421,6 +421,22 @@ async function api(path, params) {
 function empty(title, detail) {
   const box = node('div','empty'); box.append(node('span','empty-symbol','◌'),node('h2','',title),node('p','',detail)); return box;
 }
+// What a session last said about itself, in the words that fit its state.
+function saying(row) {
+  const label=statusName(row.effective_state);
+  return label==='blocked' ? row.blocker || row.step : label==='finished' ? row.outcome || row.step
+    : row.approval_pending && row.blocked_on==='automation' ? row.step || 'Auto-approving'
+    : label==='waiting' && row.blocked_on==='human' && row.activity==='needs approval' ? 'Needs your approval'
+    : row.step || row.activity;
+}
+// A session watched from outside has no inbox: it is answered in the agent itself.
+function takesInput(row) { return INPUT_AGENTS.includes(row.agent) && !row.watched; }
+function digestFor(list, match) { return (state.digests?.[list]||[]).find(match); }
+function fold(id, label, className='') {
+  const box=node('details','fold '+className);box.open=!!state.folds[id];
+  box.addEventListener('toggle',()=>{state.folds[id]=box.open;});
+  box.append(node('summary','',label));return box;
+}
 function card(row, grouped=false) {
   const button = node('button','session-card '+agentClass(row)); button.type='button'; button.dataset.sessionKey=key(row);
   const top=node('div','card-top'), identity=node('h2','agent-identity');
@@ -430,11 +446,9 @@ function card(row, grouped=false) {
   const time=node('time','card-time',relative(activity)); time.dataset.at=activity; time.title='Last activity: '+new Date(activity*1000).toLocaleString()+' · Last report: '+new Date(row.updated_at*1000).toLocaleString();
   const project=node('div','project-line');project.append(node('span','project-name',row.project || row.topic || 'No project'),time);
   const label=statusName(row.effective_state), bottom=node('div','card-bottom');
-  const detail=label==='blocked' ? row.blocker || row.step : label==='finished' ? row.outcome
-    : row.approval_pending && row.blocked_on==='automation' ? row.step || 'Auto-approving'
-    : label==='waiting' && row.blocked_on==='human' && row.activity==='needs approval' ? 'Needs your approval'
-    : row.step || row.activity;
+  const detail=saying(row);
   bottom.append(status(label));
+  if (row.needs_you) {button.classList.add('asks');bottom.append(node('span','asks-label','Needs you'));}
   if (listeningLeft(row)) bottom.append(node('span','listening-label','Listening · '+duration(listeningLeft(row))));
   if (row.last_wake) {const wake=node('span','listening-label','Dashboard wake · '+relative(row.last_wake.at));wake.title=row.last_wake.activity;bottom.append(wake);}
   bottom.append(node('span','session-id','#'+row.session.slice(0,8)));
@@ -448,7 +462,7 @@ function card(row, grouped=false) {
   const archive=node('button','archive-button',row.archived_at?'Restore':'Archive');archive.type='button';
   archive.setAttribute('aria-label',(row.archived_at?'Restore':'Archive')+' session '+(row.project||row.session.slice(0,8)));
   archive.addEventListener('click',()=>archiveSession(row,!row.archived_at));tools.append(archive);
-  if (INPUT_AGENTS.includes(row.agent)) tools.append(chatToggle(row));
+  if (takesInput(row)) tools.append(chatToggle(row));
   frame.append(button,tools);shell.append(frame);
   if (state.compose===key(row)) shell.append(composer(row));
   return shell;
@@ -516,7 +530,7 @@ function inputNote(row, enabled=true) {
 // Idle and ended sessions only see dashboard input unattended once wake is allowed; a working
 // one reads it at its next tool call either way.
 function wakeHelps(row) {
-  return !row.wake && INPUT_AGENTS.includes(row.agent) && row.effective_state!=='working'
+  return !row.wake && takesInput(row) && row.effective_state!=='working'
     && (ACTIVE.includes(row.effective_state) || hostResumes(row));
 }
 function askWake(row) {
@@ -579,6 +593,9 @@ async function postMessage(row, text) {
     return {ok:true,message:woke ? 'Queued · wake allowed, waiting for the agent to accept it.' : 'Queued · waiting for the agent to accept it.'};
   } catch (error) { return {ok:false,message:'Not sent: '+error.message}; }
 }
+// A heartbeat with a status line says where the session stood, not that it was working.
+function eventKind(event) { return event.kind!=='heartbeat' ? event.kind : event.data.needs_you ? 'needs you' : 'needs_you' in event.data ? 'turn done' : event.data.step ? 'update' : event.kind; }
+function eventTone(event) { return 'needs_you' in event.data ? event.data.needs_you ? 'waiting' : 'other' : EVENT_STATE[event.kind] || ''; }
 const EVENT_STATE={start:'working', progress:'working', heartbeat:'working', waiting:'waiting', blocked:'blocked', finished:'finished', stopped:'stopped', interrupted:'interrupted'};
 function eventText(event) {
   const d=event.data;
@@ -588,25 +605,125 @@ function eventRow(event) {
   const session=state.sessions.find(row=>key(row)===key(event));
   const identity={...session,agent:event.data.agent || session?.agent};
   const item=node('article','event '+agentClass(identity)), time=node('time','event-time',clock(event.at)), track=node('div','event-track');
-  time.title=new Date(event.at*1000).toLocaleString(); track.append(node('i','status-dot '+(EVENT_STATE[event.kind] || '')));
+  time.title=new Date(event.at*1000).toLocaleString(); track.append(node('i','status-dot '+eventTone(event)));
   const content=node('div','event-content'), heading=node('div','event-heading');
   const actor=node('span','event-actor');actor.append(node('span','agent-label',agentName(identity)),node('span','on-label',' on '),node('span','event-host',hostName(session || event.data)));
-  heading.append(actor,node('span','project-name',event.data.project || session?.project || 'Session'));
-  heading.append(node('span','event-kind',event.kind.replaceAll('_',' ')));
+  heading.append(actor,node('span','project-name',event.data.project || session?.project || event.data.topic || session?.topic || 'No project'));
+  heading.append(node('span','event-kind',eventKind(event).replaceAll('_',' ')));
   const button=node('button','event-detail',eventText(event)); button.type='button'; button.addEventListener('click',()=>openSession(event));
   content.append(heading,button);
   content.append(node('div','event-meta','#'+event.session.slice(0,8)));
   item.append(time,track,content); return item;
 }
-function filteredSessions() {
+function filteredSessions(seconds=$('period').value==='all' ? null : Number($('period').value)) {
   let rows=state.sessions.filter(row=>!$('host').value || row.machine===$('host').value)
     .filter(row=>!row.project_hidden)
     .filter(row=>!$('project').value || [row.project,row.project_key,row.project_id].includes($('project').value))
     .filter(row=>!$('agent').value || row.agent===$('agent').value);
   const search=$('search').value.trim().toLowerCase();
   if (search) rows=rows.filter(row=>JSON.stringify(row).toLowerCase().includes(search));
-  if ($('period').value!=='all') rows=rows.filter(row=>row.updated_at>=Date.now()/1000-Number($('period').value));
+  if (seconds) rows=rows.filter(row=>row.updated_at>=Date.now()/1000-seconds);
   return rows;
+}
+const DAY=86400;
+// Questions are shown from the sessions themselves, where they go away once answered.
+function news(digest) { return digest.bullets.filter(text=>!/^needs you/i.test(text)); }
+function count(n, one, many=one+'s') { return n+' '+(n===1 ? one : many); }
+function names(values) {
+  const unique=[...new Set(values.filter(Boolean))];
+  return unique.length>3 ? unique.slice(0,2).join(', ')+' and '+(unique.length-2)+' more' : unique.length>1 ? unique.slice(0,-1).join(', ')+' and '+unique.at(-1) : unique[0] || '';
+}
+function ago(at, className) { const time=node('time',className,relative(at));time.dataset.at=at;time.title=new Date(at*1000).toLocaleString();return time; }
+// One session as one line: what it says first, who and where after it.
+function liveRow(row, tone) {
+  const button=node('button','live-row '+tone+' '+agentClass(row));button.type='button';button.dataset.sessionKey=key(row);
+  const title=workTitle(row), said=tone==='working' && row.step || tone!=='working' && saying(row)!=='awaiting input' && saying(row) || title;
+  const meta=node('span','live-meta');
+  meta.append(node('span','agent-label',agentName(row)),document.createTextNode(' on '+hostName(row)));
+  for (const part of [row.project || row.topic, said!==title && title!==(row.project || row.topic) ? title : '']) if (part) meta.append(node('span','live-part',part));
+  button.append(node('i','status-dot '+(tone==='asks' ? 'waiting' : tone)),node('span','live-said',said),ago(row.activity_at ?? row.updated_at,'live-time'),meta);
+  button.addEventListener('click',()=>openSession(row));
+  return button;
+}
+function liveSection(title, rows, tone, limit=Infinity) {
+  const section=node('section','today-section '+tone);
+  // The statement at the top already says these need you.
+  if (tone==='asks') section.setAttribute('aria-label',title);
+  else {const heading=node('h3','today-heading',title);heading.append(node('span','today-count',rows.length));section.append(heading);}
+  const list=node('div','live-list');rows.slice(0,limit).forEach(row=>list.append(liveRow(row,tone)));section.append(list);
+  if (rows.length>limit) {
+    const more=fold('today-'+tone,count(rows.length-limit,'more','more')), rest=node('div','live-list');
+    rows.slice(limit).forEach(row=>rest.append(liveRow(row,tone)));more.append(rest);section.append(more);
+  }
+  return section;
+}
+// What the last day brought, per project, and per agent for work outside any project.
+function dayGroups(rows) {
+  const groups=new Map();
+  for (const row of rows) {
+    const project=row.project_key, id=project || 'agent:'+row.machine+'/'+row.agent;
+    if (!project && !row.agent) continue;
+    if (!groups.has(id)) groups.set(id,{id,project,rows:[],digest:project ? digestFor('projects',d=>d.id===project) : digestFor('agents',d=>d.machine===row.machine && d.agent===row.agent)});
+    groups.get(id).rows.push(row);
+  }
+  for (const group of groups.values()) {
+    const said=[...new Set(group.rows.filter(row=>row.goal).map(row=>row.goal))];
+    group.at=Math.max(...group.rows.map(row=>row.activity_at ?? row.updated_at));
+    group.headline=group.digest?.headline || said[0] || '';
+    group.bullets=group.digest ? news(group.digest) : said.slice(1,4);
+  }
+  return [...groups.values()].filter(group=>group.headline).sort((a,b)=>b.at-a.at);
+}
+function dayEntry(group, full) {
+  const first=group.rows[0], entry=node('article','day-entry'+(full ? '' : ' brief')), top=node('header','day-top');
+  const open=node('button','day-name'+(group.project ? '' : ' '+agentClass(first)));open.type='button';
+  if (group.project) open.textContent=first.project;
+  else open.append(node('span','agent-label',agentName(first)),document.createTextNode(' on '+hostName(first)));
+  open.addEventListener('click',()=>{
+    if (group.project) {$('project').value=group.project;state.view='projects';}
+    else {$('host').value=first.machine || '';$('agent').value=first.agent;$('period').value=String(DAY);state.view='now';}
+    state.drilled=true;filtersChanged();scrollTo(0,0);
+  });
+  top.append(open);
+  if (group.rows.some(row=>row.effective_state==='working')) top.append(node('i','status-dot working'));
+  top.append(ago(group.at,'live-time'));entry.append(top,node('p','day-headline',group.headline));
+  if (full) {const list=node('ul','day-bullets');group.bullets.forEach(text=>list.append(node('li','',text)));entry.append(list);}
+  return entry;
+}
+function todayView(container) {
+  const order=(a,b)=>(b.activity_at ?? b.updated_at)-(a.activity_at ?? a.updated_at);
+  const all=filteredSessions(DAY).filter(row=>!row.archived_at), rows=all.sort(order);
+  const asks=rows.filter(row=>row.needs_you), rest=rows.filter(row=>!row.needs_you);
+  const working=rest.filter(row=>row.effective_state==='working'), ready=rest.filter(row=>row.effective_state==='waiting');
+  const lead=node('header','today-lead');
+  lead.append(node('h2','today-statement'+(asks.length ? ' asks' : ''),asks.length===1 ? agentName(asks[0])+' needs you' : asks.length ? count(asks.length,'agent')+' need you' : 'Nothing needs you'));
+  const where=names(working.map(row=>row.project || row.topic));
+  lead.append(node('p','today-sub',working.length ? count(working.length,'agent')+' working'+(where ? ' on '+where : '') : rows.length ? 'No agent is working right now' : 'No agent has reported in the last 24 hours'));
+  container.append(lead);
+  if (asks.length) container.append(liveSection('Needs you',asks,'asks'));
+  const columns=node('div','today-columns'), now=node('div','today-now'), day=node('section','today-section today-day');
+  if (working.length) now.append(liveSection('Working now',working,'working'));
+  if (ready.length) now.append(liveSection('Finished, over to you',ready,'ready',5));
+  const groups=dayGroups(rows);
+  if (groups.length) {
+    day.append(node('h3','today-heading','Last 24 hours'));
+    const rich=groups.filter(group=>group.bullets.length>1).slice(0,5), brief=groups.filter(group=>!rich.includes(group));
+    rich.forEach(group=>day.append(dayEntry(group,true)));
+    const shown=brief.slice(0,Math.max(3,8-rich.length)), hidden=brief.slice(shown.length);
+    shown.forEach(group=>day.append(dayEntry(group,false)));
+    if (hidden.length) {const more=fold('today-day',count(hidden.length,'more','more'));hidden.forEach(group=>more.append(dayEntry(group,false)));day.append(more);}
+  }
+  if (now.childElementCount) columns.append(now);
+  if (day.childElementCount) columns.append(day);
+  columns.classList.toggle('single',columns.childElementCount<2);
+  container.append(columns);
+}
+function projectDigest(project) {
+  const digest=digestFor('projects',d=>d.id===project.id);
+  if (!digest) return null;
+  const box=node('div','project-digest');box.append(node('p','day-headline',digest.headline));
+  const list=node('ul','day-bullets');news(digest).forEach(text=>list.append(node('li','',text)));box.append(list);
+  return box;
 }
 function projectView(container) {
   const selected=$('project').value;
@@ -615,6 +732,7 @@ function projectView(container) {
   for(const project of groups) {
     const section=node('section','project-summary');
     const heading=node('h2','',project.name+(project.hidden?' · Hidden':''));section.append(heading);
+    const digest=projectDigest(project);if(digest)section.append(digest);
     const totals=project.tokens || {}, number=n=>Number(n||0).toLocaleString();
     section.append(node('p','project-meta',project.sessions.length+' sessions · Last activity '+(project.last_activity?date(project.last_activity)+' '+clock(project.last_activity):'unknown')));
     section.append(node('p','project-meta','Tokens in period: '+number(totals.input)+' input · '+number(totals.cached)+' cached · '+number(totals.output)+' output'));
@@ -732,7 +850,9 @@ function hostGroups(rows, startable=[]) {
   const hosts=new Map();
   for (const row of rows) {const host=hostName(row);if(!hosts.has(host)) hosts.set(host,[]);hosts.get(host).push(row);}
   for (const machine of startable) if (!hosts.has(machine)) hosts.set(machine,[]);
-  for (const [host,sessions] of [...hosts].sort(([a],[b])=>a.localeCompare(b))) {
+  // Hosts with something live come first; within each half they keep their place.
+  const idle=rows=>!rows.some(row=>row.needs_you || ACTIVE.includes(row.effective_state));
+  for (const [host,sessions] of [...hosts].sort(([a,rowsA],[b,rowsB])=>idle(rowsA)-idle(rowsB) || a.localeCompare(b))) {
     const section=node('section','host-group'), heading=node('div','host-heading');
     const title=node('h2','host-title'), icon=hostIcon(hostKind(sessions.length ? sessions : state.sessions.filter(row=>row.machine===host)));
     if (icon) title.append(icon);
@@ -756,9 +876,18 @@ function hostGroups(rows, startable=[]) {
     const columns=node('div','agent-columns'), agents=new Map();
     for (const row of sessions) {const name=agentName(row);if(!agents.has(name)) agents.set(name,[]);agents.get(name).push(row);}
     for (const [name,items] of [...agents].sort(agentOrder)) {
-      const group=node('section','agent-group '+agentClass(items[0]));
-      const label=node('div','agent-group-heading');label.append(node('span','agent-dot'),node('h3','',name),node('span','agent-count',items.length));group.append(label);
-      items.sort(sessionOrder).forEach(row=>group.append(card(row,true)));columns.append(group);
+      const digest=digestFor('agents',d=>d.machine===host && d.agent===items[0].agent);
+      // Ended work steps back, unless it is what was asked for.
+      const searching=state.filter || $('search').value.trim(), current=row=>searching || row.needs_you || ACTIVE.includes(row.effective_state);
+      const shown=items.sort(sessionOrder).filter(current), ended=items.filter(row=>!current(row)), id='ended-'+host+'/'+name;
+      const label=node('div','agent-group-heading');label.append(node('span','agent-dot'),node('h3','',name),node('span','agent-count',shown.length ? items.length : ended.length+' ended'));
+      const gist=digest?.headline ? node('p','agent-digest',digest.headline) : '';
+      const group=shown.length ? node('section','agent-group '+agentClass(items[0])) : fold(id,'','agent-group quiet '+agentClass(items[0]));
+      if (shown.length) {
+        group.append(label,gist,...shown.map(row=>card(row,true)));
+        if (ended.length) {const box=fold(id,ended.length+' ended','ended');ended.forEach(row=>box.append(card(row,true)));group.append(box);}
+      } else {group.querySelector('summary').append(label,gist);ended.forEach(row=>group.append(card(row,true)));}
+      columns.append(group);
     }
     section.append(columns);fragment.append(section);
   }
@@ -770,21 +899,27 @@ function render() {
   $('live-badge').textContent=state.sessions.filter(row=>!row.archived_at && !row.project_hidden && ACTIVE.includes(row.effective_state)).length;
   document.querySelectorAll('[data-view]').forEach(button=>{button.classList.toggle('selected',button.dataset.view===state.view);button.setAttribute('aria-current',button.dataset.view===state.view ? 'page' : 'false');});
   document.querySelectorAll('[data-state]').forEach(button=>{button.classList.toggle('active',button.dataset.state===state.filter);button.setAttribute('aria-pressed',String(button.dataset.state===state.filter));button.setAttribute('aria-label',LABEL[button.dataset.state]+': '+counts[button.dataset.state]);button.title=LABEL[button.dataset.state];});
+  document.body.dataset.view=state.view;
+  const asking=state.sessions.filter(row=>row.needs_you && !row.project_hidden).length;
+  $('needs-badge').textContent=asking;$('needs-badge').hidden=!asking;$('needs-badge').setAttribute('aria-label',count(asking,'session')+' waiting for your answer');
+  document.title=(asking ? '('+asking+') ' : '')+'Axon';
   $('resume-live').hidden=!(state.view==='timeline' && state.events.length>PAGE);
   $('clear-state').hidden=!state.filter || state.view!=='now';
   $('heartbeat-control').hidden=state.view!=='timeline';
   $('lifecycle-control').hidden=state.view!=='timeline';
   $('nav-search').classList.toggle('has-query',!!$('search').value.trim());
-  $('page-title').textContent=state.view==='now' ? 'Live board' : state.view==='projects' ? 'Projects' : 'Timeline';
-    $('page-subtitle').textContent=state.view==='now' ? 'Hosts → agents → work.' : state.view==='projects' ? 'Repositories, worktrees and activity across hosts.' : 'Reported work, across hosts, agents and projects.';
+  $('page-title').textContent=state.view==='today' ? 'Today' : state.view==='now' ? 'Live board' : state.view==='projects' ? 'Projects' : 'Timeline';
+    $('page-subtitle').textContent=state.view==='today' ? 'What needs you, what is running, what got done.' : state.view==='now' ? 'Hosts → agents → work.' : state.view==='projects' ? 'Repositories, worktrees and activity across hosts.' : 'Reported work, across hosts, agents and projects.';
   $('result-count').hidden=state.view==='now';
-  document.querySelector('.section-heading').hidden=state.view==='now' && !state.filter;
+  document.querySelector('.section-heading').hidden=state.view==='today' || state.view==='now' && !state.filter;
   const container=$('activity');container.classList.toggle('board',state.view==='now');
   const focused=document.activeElement?.dataset?.sessionKey;
   if (state.view==='now' && document.activeElement?.closest?.('.card-composer')) return; // never wipe a draft mid-typing
   if (document.activeElement?.closest?.('.project-editor:not([data-saving])')) return;
   container.replaceChildren();
-  if (state.view==='now') {
+  if (state.view==='today') {
+    todayView(container);$('load-more').hidden=true;
+  } else if (state.view==='now') {
     const archived=filteredSessions().filter(row=>row.archived_at);
     let rows=filteredSessions().filter(row=>!row.archived_at);
     if (state.filter) rows=rows.filter(row=>row.effective_state===state.filter);
@@ -819,8 +954,9 @@ function render() {
 }
 function timelineParams(extra={}) {
   const params=query({order:'desc',limit:String(PAGE),...extra});
-  if (!$('heartbeats').checked) params.set('exclude_kind','heartbeat');
+  // Meaningful events include the heartbeats that carry a status line; bare ones only ever show with the details.
   if (!$('raw-events').checked) params.set('meaningful','1');
+  else if (!$('heartbeats').checked) params.set('exclude_kind','heartbeat');
   return params;
 }
 async function refresh() {
@@ -828,11 +964,12 @@ async function refresh() {
   state.refreshing=true;
   try {
     const since=$('period').value==='all'?0:Math.floor(Date.now()/1000-Number($('period').value));
-    const [sessions, events, resources, hosts, projects] = await Promise.all([api('/sessions'),state.view==='timeline' ? api('/events',timelineParams()) : Promise.resolve(null),api('/resources').catch(()=>null),api('/hosts').catch(()=>null),api('/projects',new URLSearchParams({since:String(since)})).catch(()=>null)]);
+    const [sessions, events, resources, hosts, projects, digests] = await Promise.all([api('/sessions'),state.view==='timeline' ? api('/events',timelineParams()) : Promise.resolve(null),api('/resources').catch(()=>null),api('/hosts').catch(()=>null),api('/projects',new URLSearchParams({since:String(since)})).catch(()=>null),api('/digests').catch(()=>null)]);
     if (request!==state.request) return;
     state.sessions=sessions.sessions;
     if(hosts) state.hosts=hosts.hosts;
     if(projects) state.projects=projects.projects;
+    if(digests) state.digests=digests;
     if(resources) state.resources=resources.resources;
     renderResources(state.resources);
     if (!state.historyAt) loadHistory();
@@ -875,16 +1012,16 @@ function detailSection(title,text) {
 function chatEvent(event, row, first) {
   const identity={agent:event.data.agent || row.agent}, item=node('article','chat-item '+agentClass(identity));
   if (first) item.append(node('span','chat-sender',agentName(identity)));
-  const bubble=node('div','chat-bubble tone-'+(EVENT_STATE[event.kind] || 'other'));bubble.append(node('p','chat-text',eventText(event)));
+  const bubble=node('div','chat-bubble tone-'+(eventTone(event) || 'other'));bubble.append(node('p','chat-text',eventText(event)));
   if (event.data.evidence?.length) bubble.append(evidence(event.data.evidence));
   const time=node('time','',clock(event.at));time.title=new Date(event.at*1000).toLocaleString();
-  const meta=node('span','chat-meta',['progress','heartbeat'].includes(event.kind) ? '' : event.kind.replaceAll('_',' ')+' · ');meta.append(time);
+  const meta=node('span','chat-meta',['progress','update','heartbeat'].includes(eventKind(event)) ? '' : eventKind(event).replaceAll('_',' ')+' · ');meta.append(time);
   item.append(bubble,meta);return item;
 }
 // With the conversation itself shared, status reports become quiet lines between the messages.
 function chatStatus(event) {
   const line=node('div','chat-status'),time=node('time','',clock(event.at));time.title=new Date(event.at*1000).toLocaleString();
-  line.append(node('i','status-dot '+(EVENT_STATE[event.kind] || '')),node('span','',event.kind.replaceAll('_',' ')+' · '+eventText(event)),time);
+  line.append(node('i','status-dot '+eventTone(event)),node('span','',eventKind(event).replaceAll('_',' ')+' · '+eventText(event)),time);
   return line;
 }
 function chatSaid(entry, row, first) {
@@ -922,6 +1059,7 @@ function chatLog(row) {
 function renderDetail(row) {
   const content=$('detail-content'), top=content.scrollTop, fromBottom=content.scrollHeight-top-content.clientHeight;content.replaceChildren();
   const title=node('h2','',workTitle(row));title.id='detail-title';content.append(title);
+  if (row.step) content.append(node('p','detail-step'+(row.needs_you?' asks':''),row.step));
   const statusBox=node('div','detail-status');statusBox.append(status(row.effective_state || 'lost_contact'));
   if (listeningLeft(row)) statusBox.append(node('span','listening-label','Listening for input · '+duration(listeningLeft(row))+' left'));
   content.append(statusBox);
@@ -930,7 +1068,8 @@ function renderDetail(row) {
     if (value) facts.append(node('dt','',label),node('dd','',value));
   }
   content.append(facts);
-  if (INPUT_AGENTS.includes(row.agent)) {
+  if (row.watched && ACTIVE.concat('lost_contact').includes(row.effective_state)) content.append(node('p','project-meta','Reply in '+agentName(row)+' on '+hostName(row)+'.'));
+  if (takesInput(row)) {
     const label=node('label','wake-setting'), choice=node('input');choice.type='checkbox';choice.checked=!!row.wake;
     label.append(choice,document.createTextNode(' Allow dashboard messages to wake this session'));
     const help=node('p','project-meta',hostResumes(row) ? hostName(row)+' resumes this session for a message even after it has ended.'
@@ -974,8 +1113,8 @@ async function openSession(row) {
 async function loadDetail(older) {
   const selected=state.selected;if (!selected) return;
   const request=++state.detailRequest;
-  const params=new URLSearchParams({...selected,order:'desc',limit:'100',exclude_kind:'heartbeat'});
-  if (!$('raw-events').checked) params.set('meaningful','1');
+  const params=new URLSearchParams({...selected,order:'desc',limit:'100'});
+  if ($('raw-events').checked) params.set('exclude_kind','heartbeat');else params.set('meaningful','1');
   if (older && state.detailBefore) params.set('before',String(state.detailBefore));
   try {
     const [sessions,events,inbox,said]=await Promise.all([api('/sessions',new URLSearchParams(selected)),api('/events',params),
@@ -998,7 +1137,7 @@ async function loadDetail(older) {
 function sessionPath(row) { return '/sessions/'+encodeURIComponent(row.source)+'/'+encodeURIComponent(row.session); }
 function renderInput(row, inbox) {
   const box=$('session-input');
-  box.hidden=!INPUT_AGENTS.includes(row.agent) || !inbox;
+  box.hidden=!takesInput(row) || !inbox;
   if (box.hidden) return;
   $('input-note').textContent=inputNote(row,inbox.input);
   const token=!!storedToken();
@@ -1025,7 +1164,13 @@ $('nav-search').addEventListener('keydown',event=>{if(event.key==='Escape') {eve
 $('search').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(filtersChanged,250);});
 for (const id of ['host','project','agent','period','heartbeats']) $(id).addEventListener('change',filtersChanged);
 $('period').addEventListener('change',loadHistory);
-document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>{state.view=button.dataset.view;state.filter='';filtersChanged();}));
+document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>{
+  state.view=button.dataset.view;state.filter='';
+  // Filters set by opening something from Today end with the way back; ones picked by hand stay.
+  if (state.view==='today' && state.drilled) for (const id of ['host','agent','project']) $(id).value='';
+  if (state.view==='today') state.drilled=false;
+  filtersChanged();
+}));
 document.querySelectorAll('[data-state]').forEach(button=>button.addEventListener('click',()=>{state.view='now';state.filter=state.filter===button.dataset.state?'':button.dataset.state;route();render();}));
 $('clear-state').addEventListener('click',()=>{state.filter='';route();render();});
 $('resume-live').addEventListener('click',()=>{state.events=[];refresh();});
@@ -1038,7 +1183,7 @@ function readRoute() {
   // One-tap setup: any #...&token=... link stores the token and vanishes from the URL (fragments
   // never reach the server, so it leaves no trail) — no typing required on phones.
   if (params.get('token')) { storeToken(params.get('token')); history.replaceState(null,'',location.pathname); }
-  state.view=['timeline','projects'].includes(params.get('view'))?params.get('view'):'now';state.filter=ACTIVE.includes(params.get('state'))?params.get('state'):'';
+  state.view=['now','timeline','projects'].includes(params.get('view'))?params.get('view'):'today';state.filter=ACTIVE.includes(params.get('state'))?params.get('state'):'';
   $('search').value=params.get('search')||'';
   const horizon=params.get('period')||'3600';
   $('period').value=[...$('period').options].some(option=>option.value===horizon)?horizon:'3600';

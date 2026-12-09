@@ -35,7 +35,7 @@ headline: the gist in at most 12 words.
 bullets: 1 to 5, most important first, at most 18 words each, no final period.
 Say only what the notes support. A title names a topic, not a result: without status lines say "Looked at ..." or "Worked on ...", never that something was changed, written or finished.
 In each session later lines replace earlier ones: what was in progress or asked before may be settled by now. Merge sessions about the same thing. Leave out routine reading and test runs unless there is nothing else.
-Only if a session is marked waiting or blocked and its last line asks the owner for something, say so in a bullet starting "Needs you:".
+Only if a session is marked "waiting for an answer", say what it asks in a bullet starting "Needs you:". Nothing else needs the owner, whatever the lines say.
 Do not mention "sessions", "notes" or "the user"."""
 ABOUT = {'project': 'This digest is about one project: say what the project received, such as changes, fixes, decisions and findings.',
          'agent': 'This digest is about one agent on one host: say what it has been doing, and name the projects it worked on.'}
@@ -66,7 +66,8 @@ def material(journal, now):
         live = s['effective_state'] in ('working', 'waiting', 'blocked')
         text = '\n'.join(['## %s (%s on %s, %s, %s)' % (
             title or 'Untitled', s.get('agent') or 'agent', s.get('machine') or 'unknown host',
-            s.get('project') or s.get('topic') or 'no project', s['effective_state'] if live else 'ended')] + (['- ' + t for t in said] or ['(only the title is known)']))
+            s.get('project') or s.get('topic') or 'no project', 'waiting for an answer' if s.get('needs_you') else 'done for now' if s['effective_state'] == 'waiting'
+            else s['effective_state'] if live else 'ended')] + (['- ' + t for t in said] or ['(only the title is known)']))
         where = []
         if s.get('project_key'):
             where.append((('project', s['project_key']), {'id': s['project_key'], 'name': s['project']}))

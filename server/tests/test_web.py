@@ -224,6 +224,27 @@ class WebTests(unittest.TestCase):
         self.post('/hosts/sync',{**payload,'ok':False,'error':'sync_failed'},host['credential'])
         self.assertEqual(self.get('/hosts')['hosts'][0]['error'],'sync_failed')
 
+    def test_a_question_needs_you_until_it_is_answered_or_closed(self):
+        def asks():return self.get('/sessions')['sessions'][0].get('needs_you')
+        def ask():self.event(kind='waiting',activity='awaiting input');self.event(kind='heartbeat',step='Needs a choice',needs_you=True)
+        self.event(kind='start',machine='m',agent='pi',watched=True)
+        self.event(kind='waiting',activity='awaiting input')
+        self.event(kind='heartbeat',step='Parser fixed',needs_you=False)
+        self.assertIsNone(asks())
+        ask();self.assertIs(asks(),True)
+        self.assertTrue(self.get('/sessions')['sessions'][0]['watched'])
+        with patch('axon_server.journal.time.time',return_value=time.time()+3600):
+            row=self.journal.sessions()[0]
+            self.assertEqual((row['effective_state'],row.get('needs_you')),('lost_contact',True))
+        with patch('axon_server.journal.time.time',return_value=time.time()+90000):
+            self.assertNotIn('needs_you',self.journal.sessions()[0])
+        self.event(user_turn=True,state='working',step='')
+        self.assertIsNone(asks())
+        self.event(kind='waiting',activity='awaiting input')
+        self.assertIsNone(asks())  # the old question does not come back with the next pause
+        ask();self.event(kind='heartbeat',state='working',activity='running tools');self.assertIsNone(asks())
+        ask();self.event(kind='stopped',liveness='exited');self.assertIsNone(asks())
+
     def test_a_host_without_hooks_is_never_behind(self):
         self.event(kind='start',machine='watched')
         host=self.journal.mint_host_credential('switched')

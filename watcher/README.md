@@ -39,8 +39,8 @@ dashboard chat (`AXON_TRANSCRIPT=claude`) works as before.
 ## Summaries
 
 Off by default. Point the watcher at an OpenAI-compatible endpoint and it keeps one line on
-what each live session is doing or waiting for, and titles the sessions their app left
-untitled. In `~/.config/axon/env`:
+what each live session is doing or waiting for, marks the ones that asked you something, and
+titles the sessions their app left untitled. In `~/.config/axon/env`:
 
 ```sh
 AXON_SUMMARY_URL=http://gateway.example:4000/v1   # /chat/completions is added

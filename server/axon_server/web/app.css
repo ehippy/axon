@@ -89,3 +89,53 @@
 .message-form .send-button{border-radius:18px;padding:9px 16px}
 #message-status{grid-column:1/-1;font-size:12px;color:var(--dim)}#message-status:empty{display:none}
 @media(max-width:700px){#session-dialog .detail-top{padding:12px 20px}#detail-content{padding:18px 20px 14px}#session-dialog .session-input{padding:10px 20px calc(12px + env(safe-area-inset-bottom))}.chat-item{max-width:92%}}
+
+/* Today: what needs you, what is running, what got done. One statement, then lines to read, no boxes. */
+.nav-count.needs{background:#4a3a1a;color:var(--amber)}
+body[data-view=today] main{display:flex;flex-direction:column;max-width:1180px;margin:0 auto;min-height:calc(100dvh - 49px)}
+body[data-view=today] #resources{order:2;margin:56px 0 0}body[data-view=today] footer{order:3}
+body[data-view=today] .horizon-filter{display:none}
+.today-lead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 14px;padding:22px 0 16px}
+.today-statement{font-size:20px;font-weight:600;line-height:1.3;letter-spacing:-.015em;margin:0}
+.today-statement.asks{color:var(--amber)}
+.today-sub{font-size:13px;color:var(--muted);margin:0}
+.today-heading{display:flex;align-items:baseline;gap:8px;font-size:13px;font-weight:600;color:var(--muted);margin:0 0 6px}
+.today-count{font:11px var(--mono);color:var(--dim)}
+.today-columns{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:0 64px;align-items:start}.today-columns.single{grid-template-columns:minmax(0,720px)}
+.today-section+.today-section{margin-top:40px}
+.today-section.asks{margin-bottom:36px}
+.live-list{display:grid}
+.live-row{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:3px 12px;width:calc(100% + 24px);margin:0 -12px;padding:12px;border:0;border-radius:8px;background:transparent;text-align:left}
+.live-row:hover{background:var(--panel-hover)}.live-row:focus-visible{outline-offset:-2px}
+.live-row .status-dot{width:7px;height:7px;margin:7px 0 0}
+.live-said{font-size:15px;line-height:1.4;overflow-wrap:anywhere;text-wrap:pretty}
+.live-time{font:11px/1.9 var(--mono);color:var(--dim);white-space:nowrap}
+.live-meta{grid-column:2/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.live-meta .agent-label{font-size:12px}
+.live-part::before{content:'·';color:var(--dim);margin:0 7px}
+.live-row.asks{padding:14px 16px;width:100%;margin:0;border-radius:0;border-top:1px solid #4a3f28;background:#1d1a13}.live-row.asks:hover{background:#252016}
+.live-row.asks:first-child{border-top:0;border-radius:10px 10px 0 0}.live-row.asks:last-child{border-radius:0 0 10px 10px}.live-row.asks:only-child{border-radius:10px}
+.live-row.asks .live-said{font-size:16px;line-height:1.4}.live-row.asks .status-dot{margin-top:8px}.live-row.asks .live-time{line-height:22px;color:var(--amber)}
+.live-row.ready .live-said{font-size:14px;color:#c3cabd}.live-row.ready{padding-top:9px;padding-bottom:9px}
+.live-row.working .status-dot{animation:breathe 2.4s ease-in-out infinite}
+@keyframes breathe{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.live-row.working .status-dot{animation:none}}
+.fold>summary{cursor:pointer;list-style:none;font-size:12px;color:var(--muted);padding:8px 0}.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::before{content:'+';display:inline-block;width:20px;font-family:var(--mono);color:var(--dim)}.fold[open]>summary::before{content:'−'}
+.fold>summary:hover{color:var(--text)}.fold>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.day-entry{padding:14px 0 18px;border-top:1px solid var(--edge)}.today-heading+.day-entry{border-top:0;padding-top:6px}
+.day-top{display:flex;align-items:center;gap:8px}.day-top .live-time{margin-left:auto}.day-top .status-dot{width:6px;height:6px;margin:0}
+.day-name{border:0;background:transparent;padding:0;font:500 12px/1.9 var(--mono);color:var(--accent)}.day-name:hover{text-decoration:underline;text-underline-offset:3px}.day-name.agent-other,.day-name[class*=agent-]{font-family:inherit;color:var(--muted)}
+.day-headline{font-size:16px;line-height:1.4;letter-spacing:-.005em;margin:2px 0 0;text-wrap:pretty}
+.day-bullets{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:5px;max-width:64ch}
+.day-bullets li{position:relative;padding-left:16px;font-size:13px;line-height:1.5;color:var(--muted)}.day-bullets li::before{content:'';position:absolute;left:2px;top:.68em;width:5px;height:1px;background:var(--dim)}
+.day-entry.brief{padding:10px 0 12px}.day-entry.brief .day-headline{font-size:14px;color:#c3cabd}
+@media(max-width:860px){.today-columns{grid-template-columns:minmax(0,1fr)}.today-now+.today-day{margin-top:40px}}
+@media(max-width:700px){body[data-view=today] .metrics{display:none}.today-lead{padding:16px 0 14px}.live-row.asks{padding:13px 12px}.today-section.asks{margin-bottom:32px}}
+
+/* The same words elsewhere: an agent's gist on the board, a project's digest, a session's last line. */
+.agent-digest{margin:-4px 0 2px;font-size:12px;line-height:1.5;color:var(--muted)}
+.fold.ended>.card-shell,.agent-group.quiet>.card-shell{margin-top:8px}
+.agent-group.quiet{display:block}.agent-group.quiet>summary{padding:0}.agent-group.quiet>summary::before{content:none}.agent-group.quiet .agent-digest{margin:4px 0 0}.agent-group.quiet>summary:hover .agent-count{color:var(--text)}
+.session-card.asks{border-color:#5d4e2c}.asks-label{font:500 10px var(--mono);color:var(--amber)}
+.project-digest{margin:0 0 16px}
+.detail-step{font-size:15px;line-height:1.5;color:var(--muted);margin:8px 0 0}.detail-step.asks{color:var(--amber)}

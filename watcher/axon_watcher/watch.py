@@ -388,16 +388,17 @@ class Watcher:
 
     @staticmethod
     def moment(state):
-        return [state.get('turn'), state.get('turned_at'), state.get('last_at')]
+        return [state.get('turn'), state.get('turned_at'), state.get('last_at'), 'asks']  # the last part: what a summary says
 
-    def describe(self, job, state, status, title):
+    def describe(self, job, state, status, title, asks=False):
         state['summed'], state['summed_at'] = job['moment'], job['at']
         if state.get('closed') or self.moment(state)[:2] != job['moment'][:2]:
             return  # it has moved on meanwhile: the next summary says where to
         # Dated like the last report, and a heartbeat: saying what a session does is not activity.
-        if status and status != state.get('status'):
-            state['status'] = status
-            self.send(job['agent'], state, 'heartbeat', {'step': status}, state.get('reported_at'))
+        if status and [status, asks] != [state.get('status'), state.get('asks')]:
+            state['status'], state['asks'] = status, asks
+            patch = {'step': status, 'needs_you': asks} if job['waiting'] else {'step': status}
+            self.send(job['agent'], state, 'heartbeat', patch, state.get('reported_at'))
         if title and title != state.get('made_title') and not state.get('title') and sources.openings_enabled():
             state['made_title'] = title
             self.send(job['agent'], state, 'progress', {'goal': title}, state.get('reported_at'))
@@ -405,7 +406,7 @@ class Watcher:
     @staticmethod
     def placed(state, patch):
         where = sources.place(state)
-        return {**patch, 'topic': where} if where else dict(patch)
+        return {**patch, 'watched': True, **({'topic': where} if where else {})}
 
     def name(self, agent, state, title):
         title = sources.masked((title or '').strip())[:400]
