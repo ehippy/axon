@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-for package in ('watcher', 'packages/python/axon_reporter', 'packages/python/axon_protocol'):
+for package in ('watcher', 'runner', 'packages/python/axon_reporter', 'packages/python/axon_protocol'):
     sys.path.insert(0, str(ROOT / package))
 from axon_watcher import update
 

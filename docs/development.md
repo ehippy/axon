@@ -45,8 +45,8 @@ python3 tools/check_privacy.py --release dist/0.3.0
 ```
 
 Build output must be empty. The builder stages copies in temporary directories
-so setuptools does not pollute source trees. It creates four independent wheels,
-three self-contained plugin archives, and a manifest containing protocol version
+so setuptools does not pollute source trees. It creates four independent wheels
+and a manifest containing protocol version
 and SHA-256 checksums. It does not publish packages or install live hooks.
 The verifier installs server/reporter/query in separate temporary virtualenvs with
 no network/package index and checks that unrelated component modules are absent.

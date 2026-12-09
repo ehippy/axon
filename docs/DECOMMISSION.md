@@ -4,6 +4,9 @@ Audited 2026-11-15 against the live hosts. Every path below was read or listed, 
 assumed. Order matters: **kill the resurrection paths before cleaning anything**, or
 the installers put the hooks back within an hour.
 
+**2026-12-08 update:** the plugins and `manage.py` were removed from the repository. The commands below need a
+checkout of commit `1d23505`.
+
 Nothing here is executed by this document. Each phase is a separate, reviewable step.
 
 **2026-11-17 update:** `manage.py uninstall` now automates most of Phase 3 and the agent

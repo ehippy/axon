@@ -11,16 +11,19 @@ pub fn apply_view(state: &mut AppState, value: &Value) -> Result<(), &'static st
     state.activity_deadlines.clear();
     for session in sessions {
         if let Some(row) = activity_row(session) {
-            if matches!(
-                session["state"].as_str(),
-                Some("working" | "waiting" | "blocked")
-            ) {
+            if !row.asks
+                && matches!(
+                    session["state"].as_str(),
+                    Some("working" | "waiting" | "blocked")
+                )
+            {
                 let expires = row.updated_at + session["lease_seconds"].as_f64().unwrap_or(900.0);
                 state.activity_deadlines.insert(row.key.clone(), expires);
             }
             state.agents.insert(
                 row.key,
                 AgentInfo {
+                    asks: row.asks,
                     state: row.state,
                     task: row.task,
                     ts: row.updated_at,
@@ -47,6 +50,7 @@ pub fn apply_integration(
     state.agents.insert(
         format!("integration:{source}"),
         AgentInfo {
+            asks: false,
             state: status.into(),
             task: value["task"].as_str().unwrap_or("").into(),
             ts,

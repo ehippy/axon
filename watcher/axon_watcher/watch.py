@@ -17,7 +17,7 @@ import sys
 import time
 
 from axon_reporter import report, tokens, transcript
-from . import databases, sources, summary, update
+from . import databases, reply, sources, summary, update
 
 STALE = 900          # a line older than the default lease is history, not activity
 HEARTBEAT = 30       # tool activity: at most one heartbeat per session this often
@@ -437,7 +437,8 @@ class Watcher:
             log('summaries by', self.summarizer.model, 'at', self.summarizer.url)
         if (both := plugin_hooks_present()):
             log('warning: Axon plugin hooks are still installed for', ', '.join(both),
-                '- sessions will be reported twice; run `manage.py uninstall` for them')
+                '- sessions will be reported twice; see "Removing the old plugins" in watcher/README.md')
+        reply.start(log)
         updater = update.Updater(log)
         if update.enabled():
             log('following the version the server runs')

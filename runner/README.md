@@ -30,6 +30,9 @@ unset agents use the CLI on `PATH`.
 
 ## Resuming ended sessions (#18)
 
+The watcher can do this part without a runner service: see [replies](../watcher/README.md#replies).
+This section applies to both.
+
 A message sent from the dashboard (your phone included) to a session that has
 ended on this host resumes it, if all of these hold:
 
@@ -47,7 +50,7 @@ sandbox = "workspace-write"       # Codex: read-only or workspace-write
 
 No section means no resuming. The journal hands over Axon's hashed session key
 only. The runner finds the agent's own id and folder in the agent's local store
-(`~/.claude/projects`, `~/.codex/sessions`), so ids and paths stay on the host.
+(such as `~/.claude/projects` or `~/.codex/sessions`), so ids and paths stay on the host.
 
 - **Claude:** if `claude agents --json` still lists the session it is open, so
   `--resume` would fork a copy, and the runner refuses with `session_open`.
@@ -60,6 +63,10 @@ only. The runner finds the agent's own id and folder in the agent's local store
   `codex exec resume --json -c sandbox_mode="<sandbox>" <id> "<message>"`
   headless, which also drains anything already in the thread's Codex queue. The
   output goes to `$AXON_ACTIVITY_HOME/runner/resume-<key8>.log`.
+
+- **Pi, OpenCode, Hermes** (name them in `agents`): `pi -p --session <id>`, `opencode run --session <id>` and
+  `hermes chat -Q --resume <id> -q`, in the session's folder. Refused with `session_open` while a Pi runs in that
+  folder, an OpenCode window is open, or Hermes has not marked the session ended. Pi has no permission checks.
 
 `dontAsk` lets an unattended turn use only the tools your Claude permission
 rules already allow, and denies the rest without prompting. Nothing waits on an
@@ -104,7 +111,7 @@ CLI 2.1.312; Claude creates its own worktree), **codex** (`codex exec
 0.162.1; the job reports started once the JSONL stream yields `thread.started`,
 and the session's own hooks put it on the board) and **pi** (`pi -p
 --session-id axon-<job> "<prompt>"`, checked against CLI 1.4.0; the session id
-is derived from the job so the Pi plugin reports it under a stable key, and
+is derived from the job so it is reported under a stable key, and
 because Pi has no native worktree flag a worktree job runs inside a
 runner-managed `git worktree` under `worktree_root`). Bypass flags are never
 passed, and a `sandbox` config value outside read-only/workspace-write is

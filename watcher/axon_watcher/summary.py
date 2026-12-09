@@ -117,7 +117,7 @@ def hermes_entries(db, session):
 
 
 def opencode_entries(db, session):
-    if databases.OpenCode.sessions(db) == 'session_v2':
+    if databases.OpenCode.homes(db, ids=[session]).get(session) == 'session_v2':
         # Only text and tool names leave the query: a row also holds reasoning and tool output.
         rows = db.execute("""SELECT type, json_extract(data,'$.text'),
                 (SELECT json_group_array(json_array(json_extract(value,'$.type'),

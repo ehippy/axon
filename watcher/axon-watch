@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in ('watcher', 'packages/python/axon_reporter', 'packages/python/axon_protocol'):
+for path in ('watcher', 'runner', 'packages/python/axon_reporter', 'packages/python/axon_protocol'):
     sys.path.insert(0, str(ROOT / path))
 from axon_watcher.cli import main
 

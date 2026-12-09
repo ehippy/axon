@@ -5,9 +5,7 @@ from outside the agent. Nothing is installed into any agent: no hooks, no skill,
 no settings entries, no reporting instructions in context. An agent session runs
 exactly as it would on a host without Axon.
 
-It publishes through the same reporter, outbox, host identity and session hashing
-the plugin hooks used, so the server, dashboard and handset need no change and a
-host's sessions keep their source label when it switches over.
+It publishes through the shared reporter, with its outbox, host identity and session hashing.
 
 | Agent | Reads | Reports |
 | --- | --- | --- |
@@ -60,17 +58,47 @@ again. Titles the app made are kept, and `AXON_WATCH_TITLES=app` or `0` also tur
 A slow or failing model never delays a report: requests run one at a time in the background, a
 failure is logged once, and the next try comes a minute later.
 
-## Compared with the plugins
+## Replies
 
-Same: session rows, working/waiting state, activity labels (editing, running tools,
-researching), tokens, project, branch, the dashboard chat.
+Off by default. With replies on, a message written in a session's details on the dashboard continues
+that session on its own machine. In `~/.config/axon/env`:
 
-Different:
+```sh
+AXON_WATCH_REPLY=claude,codex,pi     # or all
+```
 
-- **Goal** is the title the app gave the session (the one set in the Claude desktop
-  app, else Claude Code's generated title, or Codex's thread name), or the opening of its first
-  prompt, rather than one the agent wrote. Nothing reports
-  `finished` with an outcome or evidence; a finished turn shows as `waiting`.
+Then give the host its credential, reinstall the service and look for `delivering replies to` in the log:
+
+```sh
+python3 "$SRC/watcher/axon-watch" enroll            # over SSH to the broker host, or with AXON_INPUT_TOKEN_FILE
+python3 "$SRC/watcher/axon-watch" install --apply
+```
+
+The watcher asks the server for replies; nothing on the host listens. A reply is delivered only if
+the sender has the server's input token, you allowed wake for that session, and nothing has the
+session open, because resuming an open one would split it in two:
+
+| Agent | When a reply can be delivered |
+| --- | --- |
+| Claude Code | the session is not listed by `claude agents`: closed in the app and the terminal |
+| Codex | always; an open thread gets it through Codex's own queue |
+| Pi | no Pi runs in the session's folder |
+| OpenCode | no OpenCode window is open on the host; its background server may run |
+| Hermes | Hermes has marked the session ended |
+
+For a session you still have open, the page says to reply there. A reply that could not be delivered within an hour is
+dropped from delivery, since the question was probably answered at the keyboard by then.
+
+The resumed turn runs unattended with the agent's own rules. Claude gets `--permission-mode dontAsk` and Codex
+the `workspace-write` sandbox, unless `[resume]` in `~/.config/axon/runner.toml`
+[says otherwise](../runner/README.md#resuming-ended-sessions-18). No flag that skips permission checks is ever passed. **Pi
+has no permission checks of its own**, so a reply to Pi can run anything you can. Output stays in
+`~/.local/state/axon/runner/` on the host.
+
+## Good to know
+
+- **Titles** are the ones the app gave the session, or the opening of its first prompt. A finished
+  turn shows as `waiting`; nothing reports an outcome or evidence.
 - **Approvals.** Transcripts do not record a pending permission prompt, so a session
   waiting on one keeps showing `working` until it continues.
 - **Ended sessions** show as `stopped` once the agent no longer lists them (`claude
@@ -79,44 +107,46 @@ Different:
   mistake; such sessions expire as `lost_contact` instead. Codex's background server
   holds that lock for about 30 minutes after its CLI quits, so Codex closes late. Hermes records when a session
   ended. Pi and OpenCode do not, so theirs always expire, 15 minutes after the last report.
-- **No control plane.** No inbox, wake, resume or runner. Dashboard messages to a
-  session are not delivered.
 - **Delay.** Transcripts are polled every 2 s, and a line is reported once complete.
 
 Lines older than the default lease (15 minutes) are never reported, so the first
 start, a restart after downtime, or a resumed old session cannot replay history.
 A transcript first seen while quiet is read from its end.
 
-## Switching a host over
+## Installing
 
-Needs the server and broker running, a clone at `~/.local/share/axon/src` (any
-checkout works; the service runs `watcher/axon-watch` from it), Python 3.11+ and
-`mosquitto_pub`.
+Needs the server and broker running, Python 3.11+, git and `mosquitto_pub`.
 
 ```sh
 SRC="$HOME/.local/share/axon/src"
-git -C "$SRC" pull --ff-only || git clone -q https://github.com/ehippy/axon "$SRC"
+git clone -q https://github.com/ehippy/axon "$SRC"      # any checkout works; the service runs from it
 
-# 1. Remove the plugin hooks and the sync timer that would put them back.
-#    No --purge: keeps ~/.config/axon/env (the broker) and this host's identity.
-python3 "$SRC/plugins/tools/manage.py" uninstall              # plan
-python3 "$SRC/plugins/tools/manage.py" uninstall all --apply
+mkdir -p ~/.config/axon
+cat >> ~/.config/axon/env <<'EOF'
+AXON_BROKER=broker.example
+AXON_MACHINE=auto
+AXON_WATCH_UPDATE=1
+EOF
 
-# 2. The watcher reads the same settings file the hooks did.
-cat ~/.config/axon/env     # needs AXON_BROKER=<broker host>; AXON_MACHINE=auto names the host
-
-# 3. Install and start the user service (systemd on Linux, launchd on macOS).
-python3 "$SRC/watcher/axon-watch" install            # plan
-python3 "$SRC/watcher/axon-watch" install --apply
+python3 "$SRC/watcher/axon-watch" install            # shows the plan
+python3 "$SRC/watcher/axon-watch" install --apply    # systemd on Linux, launchd on macOS
 ```
 
-Then restart agent sessions that were open before step 1; they still carry the
-old reporting instructions. If a dotfiles script installs Axon hooks (chezmoi
-`run_after_50-axon-agent-hooks.sh`), remove it too, or the hooks come back and
-sessions are reported twice. The watcher logs a warning while plugin hooks remain.
+`AXON_MACHINE=auto` shows the machine under its host name. `AXON_WATCH_UPDATE=1` keeps it up to date, see below.
 
-On a host already purged with `uninstall --purge`, recreate `~/.config/axon/env`
-with `AXON_BROKER=<broker host>` and `AXON_MACHINE=auto` before step 3.
+### Removing the old plugins
+
+Axon used to install hooks into each agent. They are gone from the repository, but a host that
+still has them reports every session twice, and the watcher logs a warning. The last version with
+the uninstaller is commit `1d23505`:
+
+```sh
+git clone -q https://github.com/ehippy/axon /tmp/axon-old && git -C /tmp/axon-old checkout -q 1d23505
+python3 /tmp/axon-old/plugins/tools/manage.py uninstall              # plan
+python3 /tmp/axon-old/plugins/tools/manage.py uninstall all --apply
+```
+
+Do not add `--purge`: it would remove `~/.config/axon/env` and the host's identity. Restart agent sessions that were open before.
 
 ## Running it
 

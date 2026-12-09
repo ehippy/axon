@@ -429,8 +429,12 @@ function saying(row) {
     : label==='waiting' && row.blocked_on==='human' && row.activity==='needs approval' ? 'Needs your approval'
     : row.step || row.activity;
 }
-// A session watched from outside has no inbox: it is answered in the agent itself.
-function takesInput(row) { return INPUT_AGENTS.includes(row.agent) && !row.watched; }
+// A session watched from outside has no inbox. Its host can resume it with a reply, but only while nobody has it open.
+function openThere(row) {
+  return row.agent==='hermes' ? !['finished','stopped','interrupted','exited'].includes(row.effective_state)
+    : row.agent==='claude' && row.liveness==='alive' && ACTIVE.concat('lost_contact').includes(row.effective_state);
+}
+function takesInput(row) { return INPUT_AGENTS.includes(row.agent) && (!row.watched || hostResumes(row) && !openThere(row)); }
 function digestFor(list, match) { return (state.digests?.[list]||[]).find(match); }
 function fold(id, label, className='') {
   const box=node('details','fold '+className);box.open=!!state.folds[id];
@@ -517,7 +521,7 @@ function resumeRefusal(reason) {
 function inputNote(row, enabled=true) {
   return !enabled ? 'Session input is disabled on this server.'
     : listeningLeft(row) ? 'Idle and listening: a message wakes it immediately.'
-    : row.effective_state==='working' ? 'Working: the message arrives at its next tool call.'
+    : row.effective_state==='working' ? row.watched ? 'Working: the message is delivered when this turn ends.' : 'Working: the message arrives at its next tool call.'
     : row.resume_hold ? 'Not resumed: '+resumeRefusal(row.resume_hold.reason)+'. Sending again retries.'
     : hostResumes(row) && row.wake ? 'Sending resumes it on '+hostName(row)+'.'
     : wakeHelps(row) ? 'Wake is off: sending asks whether to wake it.'
@@ -530,7 +534,7 @@ function inputNote(row, enabled=true) {
 // Idle and ended sessions only see dashboard input unattended once wake is allowed; a working
 // one reads it at its next tool call either way.
 function wakeHelps(row) {
-  return !row.wake && takesInput(row) && row.effective_state!=='working'
+  return !row.wake && takesInput(row) && (row.watched || row.effective_state!=='working')
     && (ACTIVE.includes(row.effective_state) || hostResumes(row));
 }
 function askWake(row) {
@@ -1068,7 +1072,7 @@ function renderDetail(row) {
     if (value) facts.append(node('dt','',label),node('dd','',value));
   }
   content.append(facts);
-  if (row.watched && ACTIVE.concat('lost_contact').includes(row.effective_state)) content.append(node('p','project-meta','Reply in '+agentName(row)+' on '+hostName(row)+'.'));
+  if (row.watched && !takesInput(row) && ACTIVE.concat('lost_contact').includes(row.effective_state)) content.append(node('p','project-meta','Reply in '+agentName(row)+' on '+hostName(row)+'.'));
   if (takesInput(row)) {
     const label=node('label','wake-setting'), choice=node('input');choice.type='checkbox';choice.checked=!!row.wake;
     label.append(choice,document.createTextNode(' Allow dashboard messages to wake this session'));

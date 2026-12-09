@@ -13,7 +13,7 @@ from urllib.request import urlopen
 from http.server import ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[2]
-for project in ('packages/python/axon_protocol', 'packages/python/axon_reporter', 'server', 'clients/query', 'plugins/tools'):
+for project in ('packages/python/axon_protocol', 'packages/python/axon_reporter', 'server', 'clients/query'):
     sys.path.insert(0, str(ROOT / project))
 from axon_server.journal import Journal, handler
 from axon_reporter import report

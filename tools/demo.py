@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Serve the dashboard on invented sessions, for screenshots and for trying it without agents.
+
+Nothing here is real and nothing is kept. --scene picks the moment: the question is not asked yet
+(before), is waiting (asks), or has been answered (answered).
+"""
+import argparse
+import hashlib
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'server'), str(ROOT / 'packages/python/axon_protocol')]
+from axon_server.digest import Digests
+from axon_server.journal import Journal, handler
+
+MIN, HOUR = 60, 3600
+KINDS = {'studio': 'desktop', 'laptop': 'laptop', 'rack': 'server'}
+# agent, host, project, title, state now, [(seconds ago, status line), ...]
+SESSIONS = [
+    ('claude', 'studio', 'tidepool', 'Add offline sync to the field app', 'question',
+     [(52 * MIN, 'Reading how surveys are stored on the phone'), (31 * MIN, 'Writing the sync queue and its retry rules'),
+      (9 * MIN, 'Testing sync with the network switched off'), (2 * MIN, 'Needs a choice: keep the newest edit, or ask when two phones disagree')]),
+    ('codex', 'laptop', 'tidepool', 'Speed up the species search', 'working',
+     [(24 * MIN, 'Measuring where a slow search spends its time'), (4 * MIN, 'Adding an index on common names; search is down to 40 ms')]),
+    ('hermes', 'rack', None, 'Nightly backup check', 'working',
+     [(12 * MIN, 'Comparing last night\'s backup with the live files'), (1 * MIN, 'Restoring three sample folders to test the backup')]),
+    ('pi', 'laptop', 'lantern', 'Dim the porch lights at sunset', 'working',
+     [(17 * MIN, 'Reading the sunset times from the almanac file'), (3 * MIN, 'Fading the lights over ten minutes instead of switching')]),
+    ('claude', 'studio', 'lantern', 'Fix the flickering hallway sensor', 'waiting',
+     [(2.2 * HOUR, 'Found the sensor reporting twice per second'), (1.6 * HOUR, 'Fixed the flicker and added a test for it')]),
+    ('opencode', 'rack', 'paperboat', 'Write the printing guide', 'waiting',
+     [(3 * HOUR, 'Drafting the folding diagrams'), (2.4 * HOUR, 'Finished the printing guide with six diagrams')]),
+    ('claude', 'studio', 'tidepool', 'Review the photo upload change', 'ended',
+     [(6 * HOUR, 'Reviewed photo uploads; found one missing size limit')]),
+    ('codex', 'laptop', 'paperboat', 'Update the packing list template', 'ended', [(8 * HOUR, 'Updated the packing list and its preview')]),
+    ('pi', 'rack', 'lantern', 'Collect a week of sensor readings', 'ended', [(11 * HOUR, 'Collected seven days of readings into one table')]),
+]
+PROJECTS = {
+    'tidepool': ('Offline sync nearly done; species search much faster',
+                 ['Surveys are now saved on the phone and sent when it is back online', 'Species search answers in 40 ms, down from 900 ms',
+                  'Photo uploads were reviewed; one size limit was missing']),
+    'lantern': ('Hallway sensor fixed, sunset dimming under way',
+                ['The hallway sensor no longer flickers, with a test to keep it that way', 'Porch lights will fade over ten minutes at sunset',
+                 'A week of sensor readings is in one table']),
+    'paperboat': ('Printing guide finished', ['The printing guide has six folding diagrams', 'The packing list template and its preview are updated']),
+}
+AGENTS = {('studio', 'claude'): 'Offline sync for tidepool, and a sensor fix for lantern', ('laptop', 'codex'): 'Faster species search in tidepool',
+          ('laptop', 'pi'): 'Sunset dimming for lantern', ('rack', 'hermes'): 'Testing that last night\'s backup can be restored',
+          ('rack', 'opencode'): 'Wrote the paperboat printing guide', ('rack', 'pi'): 'Collected sensor readings for lantern'}
+
+
+def fill(journal, scene):
+    now = time.time()
+    for n, (agent, host, project, title, state, said) in enumerate(SESSIONS):
+        who = {'source': '%s-%s' % (agent, host), 'session': hashlib.sha256(title.encode()).hexdigest()[:24], 'version': 1}
+        base = {'agent': agent, 'machine': host, 'machine_kind': KINDS[host], 'goal': title, 'watched': True,
+                **({'project': project, 'project_id': hashlib.sha256(project.encode()).hexdigest()} if project else {'topic': 'home folder'})}
+
+        def tell(kind, ago, **data):
+            tell.count += 1
+            journal.ingest({**who, 'id': 'demo-%d-%d' % (n, tell.count), 'kind': kind, 'at': now - ago, 'data': {**base, **data}})
+        tell.count = 0
+        asks = state == 'question'
+        tell('start', said[0][0] + MIN, state='working', user_turn=True)
+        for ago, step in said[:-1] if asks and scene == 'before' else said:
+            tell('heartbeat', ago, step=step)
+        if asks and scene == 'asks':
+            tell('waiting', said[-1][0], state='waiting', step=said[-1][1], needs_you=True)
+        elif asks and scene == 'answered':
+            tell('progress', 20, state='working', user_turn=True)
+            tell('heartbeat', 5, step='Asking when two phones disagree; building the side-by-side view')
+        elif state == 'waiting':
+            tell('waiting', said[-1][0], state='waiting', step=said[-1][1], lease_seconds=3600)
+        elif state == 'ended':
+            tell('stopped', said[-1][0], state='stopped', step=said[-1][1])
+        if state in ('working', 'waiting', 'question'):
+            tell('heartbeat', 0, lease_seconds=3600)
+
+
+class DemoDigests(Digests):
+    """The digests above, with no model behind them."""
+    def __init__(self, journal):
+        super().__init__(journal, 'http://demo.invalid', 'demo')
+        ids = {s['project']: s['project_key'] for s in journal.sessions() if s.get('project_key')}
+        rows = [('project', ids[name], headline, bullets) for name, (headline, bullets) in PROJECTS.items()]
+        rows += [('agent', '/'.join(key), headline, [headline]) for key, headline in AGENTS.items()]
+        with journal.connect() as db:
+            db.executemany('INSERT OR REPLACE INTO digests VALUES(?,?,?,?,?)',
+                           [(kind, key, time.time(), '', json.dumps({'headline': h, 'bullets': b})) for kind, key, h, b in rows])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--port', type=int, default=8599)
+    p.add_argument('--scene', choices=('before', 'asks', 'answered'), default='asks')
+    args = p.parse_args()
+    with tempfile.TemporaryDirectory(prefix='axon-demo-') as home:
+        journal = Journal(Path(home) / 'demo.sqlite3')
+        fill(journal, args.scene)
+        print('http://127.0.0.1:%d/' % args.port, flush=True)
+        try:
+            ThreadingHTTPServer(('127.0.0.1', args.port), handler(journal, digests=DemoDigests(journal))).serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == '__main__':
+    main()

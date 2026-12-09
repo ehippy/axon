@@ -55,6 +55,7 @@ pub fn agent_color(source: &str, state: &str) -> Color {
 
 #[derive(Clone)]
 pub struct AgentInfo {
+    pub asks: bool,
     pub state: String,
     pub task: String,
     pub ts: f64, // unix seconds

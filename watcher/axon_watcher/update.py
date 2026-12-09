@@ -19,7 +19,7 @@ from axon_reporter.report import setting
 
 ROOT = Path(__file__).resolve().parents[2]
 EVERY = 600
-USED = ('watcher', 'packages/python')  # what a running watcher is made of
+USED = ('watcher', 'packages/python', 'runner')  # what a running watcher is made of
 
 
 def enabled():

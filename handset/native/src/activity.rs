@@ -6,6 +6,8 @@ pub struct ActivityRow {
     pub state: String,
     pub task: String,
     pub updated_at: f64,
+    /// The session asked its owner something and cannot go on without an answer.
+    pub asks: bool,
 }
 
 // Use the sender's timestamp: retained replay is never made to look like new work.
@@ -23,6 +25,7 @@ pub fn activity_row(v: &serde_json::Value) -> Option<ActivityRow> {
     } else {
         reported
     };
+    let asks = v["needs_you"].as_bool().unwrap_or(false);
     let state = match status {
         "working" => "running",
         "blocked" => "error",
@@ -35,6 +38,8 @@ pub fn activity_row(v: &serde_json::Value) -> Option<ActivityRow> {
         v["outcome"].as_str()
     } else if status == "blocked" {
         v["blocker"].as_str().or(step).or(goal)
+    } else if asks {
+        step.or(goal)
     } else {
         goal.or(step).or_else(|| v["activity"].as_str())
     }
@@ -44,6 +49,7 @@ pub fn activity_row(v: &serde_json::Value) -> Option<ActivityRow> {
         .filter(|s| !s.is_empty())
         .or_else(|| v["activity"].as_str())
         .unwrap_or("");
+    let status = if asks { "needs you" } else { status };
     let task = format!("{project}: {detail}\n{status}: {activity}");
     // Keep status visible even when the goal occupies the entire task line.
     let label = format!("@{source}/{}", session);
@@ -53,6 +59,7 @@ pub fn activity_row(v: &serde_json::Value) -> Option<ActivityRow> {
         state: state.into(),
         task,
         updated_at: v["updated_at"].as_f64()?,
+        asks,
     })
 }
 
@@ -71,6 +78,14 @@ mod activity_tests {
         assert_eq!(row.updated_at, 100.0);
         assert!(row.task.contains("lost_contact"));
         assert!(row.task.contains("Fix agenda"));
+    }
+    #[test]
+    fn a_question_outlives_the_lease_and_shows_what_is_asked() {
+        let v = json!({"source":"claude-host", "session":"abc", "project":"glass", "goal":"Fix agenda",
+            "step":"Keep both files?", "needs_you":true, "effective_state":"waiting", "updated_at":100.0});
+        let row = activity_row(&v).unwrap();
+        assert!(row.asks);
+        assert!(row.task.starts_with("glass: Keep both files?\nneeds you"));
     }
     #[test]
     fn completion_shows_outcome() {

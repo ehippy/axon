@@ -106,7 +106,7 @@ that asked you something, then what is being worked on, then what each project
 received in the last 24 hours, with agents' work outside any project beside it. The
 questions need the watcher's [summaries](../watcher/README.md#summaries) and the
 bullets need [digests](digests.md); without them Today goes by session titles. A
-question stays until it is answered, the session closes or is archived, or a day passes.
+question can also go to a mirror or a phone ([notifications](notifications.md)). It stays until it is answered, the session closes or is archived, or a day passes.
 
 Beside it are the board, a filterable event timeline with the sessions' status lines,
 projects, and session details with evidence. The board groups
@@ -141,7 +141,7 @@ ranked in one-minute buckets with deterministic ties to avoid noisy reshuffling.
 Hosts occupy side-by-side board columns when space permits. Agent groups and
 session tiles stack vertically inside each host; narrow screens stack hosts. Hosts with
 a live session come first, and ended sessions are folded under their agent. Sessions
-reported by the watcher show no message controls, since nothing could deliver a message.
+reported by the watcher show message controls only while their host could [deliver a reply](../watcher/README.md#replies).
 
 ## Session input
 
@@ -187,9 +187,8 @@ agent's reported state or delete its event history. Archived sessions remain in
 the timeline and session API, identified by `archived_at`.
 
 Background reports, heartbeat renewals, and replays leave the archive in place.
-An updated reporter's next `UserPromptSubmit` emits a `user_turn: true` marker;
-a fresh marker after the archive restores the session automatically. Update the
-installed agent plugins alongside the server to enable this behavior.
+Your next prompt in the session is reported with a `user_turn: true` marker;
+a fresh marker after the archive restores the session automatically.
 
 The browser detects code/UI deployments from the server's `X-Axon-Version`
 fingerprint and reloads automatically on a changed version. It checks when the
@@ -221,8 +220,7 @@ reports as `tokens: {input, cached, output}`. Sent-up counts include cached cont
 which dominates agent sessions; hover the line for the cached share. A session already
 running when the period starts counts from its first report inside the period. Claude
 subagent transcripts are separate files and are not yet counted. The totals come from
-`GET /resources/tokens?since=<epoch seconds>`. Hosts start sending counts once
-their plugins are updated.
+`GET /resources/tokens?since=<epoch seconds>`.
 
 ## Shared inference servers
 

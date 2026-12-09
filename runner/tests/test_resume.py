@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -167,6 +168,64 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaises(resume.QueuedWakeFailed):
             resume.resume_codex(key,messages,self.policy().resume,fake,self.root)
         self.assertIsNone(self.argv('codex'))
+
+    def test_pi_resumes_only_when_no_pi_runs_in_its_folder(self):
+        header = self.root / 'pi' / 'sessions' / 'p' / 'one.jsonl'
+        header.parent.mkdir(parents=True)
+        header.write_text(json.dumps({'type': 'session', 'id': 'pi-one', 'cwd': str(self.project)}) + '\n')
+        policy = self.policy('[resume]\nagents=["pi"]\n', {'pi': self.fake('pi')})
+        source, key = self.dormant('pi', 'pi-one')
+        with patch.dict(os.environ, {'PI_CODING_AGENT_DIR': str(self.root / 'pi')}):
+            with patch.object(resume, 'processes', lambda name: [(7, ['pi'])]), \
+                    patch.object(resume, 'folder_of', lambda pid: os.path.realpath(self.project)):
+                self.poll(policy)
+            self.assertIsNone(self.argv('pi'))
+            self.assertEqual(self.board(source, key)['resume_hold']['reason'], 'session_open')
+            self.journal.send_message(source, key, 'And this')  # asking again retries
+            with patch.object(resume, 'processes', lambda name: [(7, ['pi'])]), patch.object(resume, 'folder_of', lambda pid: '/elsewhere'):
+                self.poll(policy)
+        self.assertEqual(self.argv('pi')[:3], ['-p', '--session', 'pi-one'])
+        self.assertIn('And this', '\n'.join(self.argv('pi')))
+        self.assertEqual(self.journal.queued(), {})
+
+    def test_hermes_resumes_only_sessions_it_marked_ended(self):
+        home = self.root / 'hermes'; home.mkdir()
+        db = sqlite3.connect(home / 'state.db')
+        db.execute('CREATE TABLE sessions(id TEXT, cwd TEXT, ended_at REAL)')
+        db.execute('INSERT INTO sessions VALUES(?,?,NULL)', ('h-one', str(self.project))); db.commit()
+        policy = self.policy('[resume]\nagents=["hermes"]\n', {'hermes': self.fake('hermes')})
+        source, key = self.dormant('hermes', 'h-one')
+        with patch.dict(os.environ, {'HERMES_HOME': str(home)}):
+            self.poll(policy)
+            self.assertIsNone(self.argv('hermes'))
+            self.assertEqual(self.board(source, key)['resume_hold']['reason'], 'session_open')
+            db.execute('UPDATE sessions SET ended_at=1'); db.commit(); db.close()
+            self.journal.send_message(source, key, 'Again')
+            self.poll(policy)
+        self.assertEqual(self.argv('hermes')[:5], ['chat', '-Q', '--resume', 'h-one', '-q'])
+        self.assertNotIn('--yolo', self.argv('hermes'))
+
+    def test_opencode_resumes_beside_its_server_but_not_a_window(self):
+        data = self.root / 'data' / 'opencode'; data.mkdir(parents=True)
+        db = sqlite3.connect(data / 'opencode.db')
+        db.execute('CREATE TABLE session(id TEXT, directory TEXT)')
+        db.execute('INSERT INTO session VALUES(?,?)', ('ses_one', str(self.project))); db.commit(); db.close()
+        policy = self.policy('[resume]\nagents=["opencode"]\n', {'opencode': self.fake('opencode')})
+        source, key = self.dormant('opencode', 'ses_one')
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}):
+            with patch.object(resume, 'processes', lambda name: [(7, ['opencode'])]):
+                self.poll(policy)
+            self.assertIsNone(self.argv('opencode'))
+            self.journal.send_message(source, key, 'Again')
+            with patch.object(resume, 'processes', lambda name: [(7, ['opencode', 'serve'])]):
+                self.poll(policy)
+        self.assertEqual(self.argv('opencode')[:3], ['run', '--session', 'ses_one'])
+
+    def test_a_stale_reply_is_not_delivered(self):
+        source, key = self.dormant('claude', CLAUDE_ID)
+        with self.journal.connect() as db:
+            db.execute('UPDATE messages SET at=at-4000')
+        self.assertIsNone(self.poll(self.policy(executable={'claude': self.fake('claude')}))[0])
 
     def test_resume_is_off_without_its_own_config_section(self):
         self.assertIsNone(self.policy('').resume)

@@ -9,6 +9,8 @@ Environment=PATH={path}
 Restart=always
 RestartSec=15
 UMask=0077
+# An agent resumed for a reply must outlive a watcher restart.
+KillMode=process
 NoNewPrivileges=true
 
 [Install]

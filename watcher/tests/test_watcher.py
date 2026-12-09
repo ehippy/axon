@@ -11,11 +11,12 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-for package in ('watcher', 'packages/python/axon_reporter', 'packages/python/axon_protocol'):
+for package in ('watcher', 'runner', 'packages/python/axon_reporter', 'packages/python/axon_protocol'):
     sys.path.insert(0, str(ROOT / package))
-from axon_watcher import summary, watch
+from axon_watcher import reply, summary, watch
 
 CLAUDE_ID = '11111111-2222-3333-4444-555555555555'
 CODEX_ID = '019a0000-1111-7222-8333-944444444444'
@@ -450,6 +451,34 @@ class WatcherTests(unittest.TestCase):
         db.execute('INSERT INTO part VALUES(?,?,?)', ('p1', 'm2', json.dumps({'type': 'tool', 'tool': 'bash', 'state': {'input': SECRET}})))
         self.clock.now += 1
         self.check_opencode(db, 'session', lambda: add('m3', 3, {'role': 'assistant', 'finish': 'stop'}))
+
+    def test_two_generations_of_opencode_in_one_database(self):
+        db, ms = self.opencode('session')
+        db.execute('CREATE TABLE message(id TEXT, session_id TEXT, time_created INT, time_updated INT, data TEXT)')
+        db.execute('CREATE TABLE part(id TEXT, message_id TEXT, data TEXT)')
+        db.execute('INSERT INTO message VALUES(?,?,?,?,?)', ('m1', 'o1', ms + 1, ms + 1, json.dumps({'role': 'user'})))
+        db.execute('CREATE TABLE session_v2 AS SELECT * FROM session WHERE 0')
+        db.execute('CREATE TABLE session_message(id TEXT, session_id TEXT, type TEXT, seq INT, time_created INT, time_updated INT, data TEXT)')
+        db.execute("INSERT INTO session_v2 SELECT 'o2', NULL, directory, 'Newer', time_created, time_updated, 1, 1, 1, 1 FROM session WHERE id='o1'")
+        db.execute("INSERT INTO session_message VALUES('n1','o2','user',1,?,?,'{}')", (ms + 1, ms + 1))
+        self.clock.now += 1
+        self.watcher().once()
+        self.assertEqual(len({e['session'] for e in self.events() if e['kind'] == 'start'}), 2)
+
+    def test_replies_are_off_without_the_setting_and_a_credential(self):
+        said = []
+        log = lambda *words: said.append(' '.join(map(str, words)))
+        with patch.dict(os.environ, {'AXON_WATCH_REPLY': '', 'AXON_HOST_CREDENTIAL_FILE': str(self.root / 'none')}):
+            self.assertIsNone(reply.start(log))
+            self.assertEqual(said, [])
+            os.environ['AXON_WATCH_REPLY'] = 'pi, zelda'
+            self.assertEqual(reply.agents(), ['pi'])
+            self.assertIsNone(reply.start(log))
+            self.assertIn('no credential', said[-1])
+            (self.root / 'none').write_text('secret')
+            with patch.object(reply, 'loop') as loop:
+                reply.start(log).join()
+            self.assertEqual(loop.call_args.args[:2], (['pi'], 'secret'))
 
     def test_unknown_schema_is_skipped(self):
         db = self.database('hermes', 'hermes', 'state.db')

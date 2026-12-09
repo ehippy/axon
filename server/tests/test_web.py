@@ -51,6 +51,8 @@ class WebTests(unittest.TestCase):
         self.event(step='Real progress')
         newer=self.get('/sessions')['sessions'][0]['activity_at']
         self.assertGreater(newer,first)
+        self.event(kind='heartbeat',step='Status line from the watcher')
+        self.assertGreater(self.get('/sessions')['sessions'][0]['activity_at'],newer)
         self.event(source='heartbeat-only',kind='heartbeat',agent='pi')
         initial=next(row['activity_at'] for row in self.get('/sessions')['sessions'] if row['source']=='heartbeat-only')
         self.event(source='heartbeat-only',kind='heartbeat',activity='Still alive')

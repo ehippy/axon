@@ -69,7 +69,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(installed.read_text(),'new\n');self.assertEqual(self.restarts,[])
 
     def test_commit_outside_the_server_restarts_nothing(self):
-        self.commit('plugins/claude/README.md','docs')
+        self.commit('watcher/README.md','docs')
         self.assertEqual(self.run_update(),'unchanged')
         self.assertEqual(self.live(),'0.3.0-'+self.first[:7]);self.assertEqual(self.restarts,[])
 

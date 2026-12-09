@@ -1,47 +1,65 @@
 # Axon
 
-![Axon board view: agent-reported sessions grouped by host, each card showing a goal, progress, and a finished, working, waiting, or blocked status](assets/hero-board.png)
+**See what your coding agents are doing, on every machine, and which one is waiting for you.**
 
-Axon turns agent activity into a small physical status display. Its components
-can run on different machines or together on one device.
+![The Today page: one question from Claude at the top, three agents working, and what each project received in the last 24 hours](assets/today.png)
 
-- **[Server](docs/install-server.md):** stores session activity, retains history,
-  and publishes the current session view. Includes a browser UI for
-  live work, the event timeline, session details, and token-protected input to
-  running Claude Code sessions. No display hardware required.
-- **[Handset](docs/install-handset.md):** a Rust application for the PiSugar
-  Whisplay display, buttons, battery, and LEDs. No journal database required.
-- **[Transcript watcher](watcher/README.md):** reports Claude Code, Codex,
-  Hermes, OpenCode and Pi sessions by reading their own session files from outside,
-  with nothing installed into the agent. Replaces the plugins.
-- **[Agent plugins](docs/install-plugins.md):** self-contained Codex, Claude
-  Code, Hermes, Pi, and OpenCode adapters. No server implementation bundled.
-- **[Integrations](integrations/README.md):** optional Gabbie voice/relay and
-  Glass status publishing. A handset works without either.
+Axon follows Claude Code, Codex, Hermes, OpenCode and Pi from the outside. A small watcher on
+each machine reads the session files the agents already write. Nothing is installed into an
+agent: no hooks, no skills, no extra instructions in its context.
 
-An MQTT broker connects publishers, server, and handset. Each component has its
-own installation and configuration; no particular network or host is assumed.
+- **What needs you.** A session that asked you something goes to the top, in its own words.
+  It leaves once you answer. The same question can go to a [mirror or a phone](docs/notifications.md).
+- **What is running.** One line per session on what it is doing now, kept current while it works.
+- **What got done.** A few bullets per project on what it received in the last day, and a line
+  on what each agent did on each machine.
+- **Answer from the page.** A reply can [resume the session](watcher/README.md#replies) on its own machine,
+  once you allow it there.
 
-See [architecture](docs/architecture.md), [wire contracts](protocol/README.md),
-[development and release checks](docs/development.md), and the
-[0.3 migration guide](docs/migration.md). This is a clean component breakout;
-old source paths and superseded implementations are removed.
+![A question appears at the top of the page, and goes away once it is answered](assets/question.gif)
 
-## Source layout
+The status lines, questions and bullets are written by a model you choose, at any OpenAI-compatible
+endpoint, a local one included. Without one, Axon still shows sessions, titles, states and token use.
 
-| Directory | Responsibility |
+<table><tr>
+<td width="72%"><img src="assets/board.png" alt="The board: sessions grouped by machine, then by agent"></td>
+<td width="28%"><img src="assets/today-phone.jpg" alt="The Today page on a phone"></td>
+</tr></table>
+
+The pictures show invented sessions. To see the page without any agents:
+
+```sh
+python3 tools/demo.py      # then open http://127.0.0.1:8599/
+```
+
+## Set it up
+
+1. **One machine runs the server** and an MQTT broker: [install the server](docs/install-server.md).
+2. **Each machine with agents runs the watcher**: [install the watcher](watcher/README.md#installing).
+   It can keep itself on the version the server runs.
+3. **Optional:** [status lines and questions](watcher/README.md#summaries), [digests](docs/digests.md),
+   [notifications](docs/notifications.md), [replies](watcher/README.md#replies), and a
+   [handset](docs/install-handset.md): a small Raspberry Pi display with buttons and a light.
+
+Axon is made for a private network. The pages it serves can be read by anyone who can reach them, and MQTT is
+not encrypted; sending anything to an agent needs a token. See [architecture](docs/architecture.md).
+
+## What is where
+
+| Directory | What it is |
 | --- | --- |
-| `server/` | Journal, read API, retention, server service unit |
-| `handset/native/` | Portable display core and Linux hardware binary |
-| `packages/python/` | Shared validation and reporter runtime |
-| `watcher/` | Transcript watcher: lifecycle from outside the agent |
-| `plugins/` | Native agent adapters, builder, installer |
-| `clients/query/` | Standalone read-only query CLI |
-| `runner/` | Host job runner pulling dashboard start jobs (#19) |
-| `protocol/` | Versioned contracts and shared fixtures |
-| `integrations/` | Gabbie and Glass integration instructions |
+| `watcher/` | Follows agents on each machine, writes status lines, delivers replies |
+| `server/` | Keeps the history, serves the page and the JSON API, writes digests, sends notifications |
+| `handset/native/` | The display, in Rust |
+| `runner/` | Resumes sessions for replies; can also start new ones from the page |
+| `packages/python/` | Shared event validation and reporting |
+| `protocol/` | [Wire contracts](protocol/README.md) and fixtures |
+| `clients/query/` | Read-only command line client |
+| `integrations/` | [Gabbie voice, Glass status, Claude quota](integrations/README.md) |
 | `hardware/` | Parts and enclosure planning |
-| `tools/` | Repository checks and release artifact builder |
+| `tools/` | Checks, the demo, and the release builder |
 
-The enclosure/hardware concept is inspired by [Pamir AI's Lapis One](https://www.pamir.ai/).
-See [hardware specification](docs/SPEC.md) and [prototype notes](docs/PROTOTYPE-PWNAGOTCHI.md).
+[Development and release checks](docs/development.md) · [0.3 migration](docs/migration.md) ·
+[hardware specification](docs/SPEC.md) · [prototype notes](docs/PROTOTYPE-PWNAGOTCHI.md)
+
+The enclosure concept is inspired by [Pamir AI's Lapis One](https://www.pamir.ai/).

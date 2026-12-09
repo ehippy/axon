@@ -58,6 +58,7 @@ const VOICE_BREATHE_PERIOD_SECS: f64 = 3.0; // slower - a full-screen glow reads
 const VOICE_TIMEOUT: Duration = Duration::from_secs(60);
 const LED_FLASH_DURATION: Duration = Duration::from_millis(1500);
 const LED_FLASH_IDLE_COLOR: (u8, u8, u8) = (255, 255, 255); // distinct from the steady idle green
+const LED_FLASH_ASKS_COLOR: (u8, u8, u8) = (255, 160, 0); // amber, as on the dashboard
 const LED_FLASH_ERROR_COLOR: (u8, u8, u8) = (255, 60, 60); // matches STATUS_COLORS["error"]
 
 // Shared "nucleus" all orbits are centered on, in logical (280x240) canvas
@@ -114,6 +115,7 @@ pub fn spawn(shared: Arc<Mutex<Daemon>>, fonts: Arc<Fonts>) {
         // flash-detection block below) - owned by this thread like
         // `phases`, not shared state.
         let mut prev_states: HashMap<String, String> = HashMap::new();
+        let mut prev_asks: std::collections::HashSet<String> = Default::default();
         let mut last_tick = Instant::now();
         loop {
             // Target a fixed PERIOD (TICK), not a fixed sleep on top of
@@ -153,9 +155,12 @@ pub fn spawn(shared: Arc<Mutex<Daemon>>, fonts: Arc<Fonts>) {
                     let prev = prev_states.get(name).map(String::as_str);
                     let became_idle = info.state == "idle" && prev == Some("running");
                     let became_error = info.state == "error" && prev != Some("error");
-                    if became_idle || became_error {
+                    let now_asks = info.asks && !prev_asks.contains(name);
+                    if became_idle || became_error || now_asks {
                         flash = Some(if became_error {
                             LED_FLASH_ERROR_COLOR
+                        } else if now_asks {
+                            LED_FLASH_ASKS_COLOR
                         } else {
                             LED_FLASH_IDLE_COLOR
                         });
@@ -165,6 +170,13 @@ pub fn spawn(shared: Arc<Mutex<Daemon>>, fonts: Arc<Fonts>) {
                     daemon.state.led_flash_until = Some(cycle_start + LED_FLASH_DURATION);
                     daemon.state.led_flash_color = color;
                 }
+                prev_asks = daemon
+                    .state
+                    .agents
+                    .iter()
+                    .filter(|(_, v)| v.asks)
+                    .map(|(k, _)| k.clone())
+                    .collect();
                 prev_states = daemon
                     .state
                     .agents

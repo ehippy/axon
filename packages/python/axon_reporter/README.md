@@ -36,7 +36,7 @@ installations unless you deliberately want them to share an identity.
 `AXON_BROKER`, `AXON_PORT`, and `AXON_MOSQUITTO_PUB` configure the publisher.
 The transport is plain MQTT; secure the surrounding deployment as described in
 [architecture](../../../docs/architecture.md). There is no aggregate machine
-status publisher in this release: plugins emit activity events only.
+status publisher in this release.
 
 Reporters also read literal `KEY=value` or `export KEY=value` settings from
 `~/.config/axon/env` (or `AXON_CONFIG_FILE`). Environment variables take precedence.
@@ -45,15 +45,11 @@ for the host name) there. The file is read for each report, so label changes nee
 no restart. Changing the machine label preserves the generated source identity and
 only affects later events: earlier rows keep the label they were reported with,
 so a rename shows old and new host values until normal retention clears them.
-`manage.py install`/`sync` add `AXON_MACHINE=auto` to this file when no label is
-set, and never rewrite an existing value or unrelated settings.
 
 Each report also carries `machine_kind` (`laptop`, `desktop`, or `server`) for the
 browser UI's host icon.
 
-Claude Code hooks also fetch dashboard input from the journal server at
-`AXON_SERVER` (default `http://<AXON_BROKER>:8510`). `AXON_LISTEN_SECONDS`
-(default 10800, `0` disables) bounds how long an idle session listens for input. It is detected from the battery on macOS and from DMI or
+The kind is detected from the battery on macOS and from DMI or
 devicetree chassis type, then a system battery, on Linux. Hosts that cannot be
 classified (for example a Raspberry Pi) send none; set `AXON_MACHINE_KIND` there.
 
@@ -64,13 +60,8 @@ classified (for example a Raspberry Pi) send none; set `AXON_MACHINE_KIND` there
 Run it once a minute on one signed-in machine per account. `AXON_CODEX_BIN` can
 select the CLI executable. Its auth remains with Codex.
 
-For Claude Code Pro/Max, the managed Claude install (`plugins/tools/manage.py
-install claude --apply`) adds its bundled `usage` plugin to `CLAUDE_CODE_PLUGIN_DIRS`
-in `~/.claude/settings.json`. Its hooks module receives Claude's `five_hour` and
-`seven_day` rate limits after each turn on every surface, desktop app included, and
-passes only those windows to the bundled collector. Settings command hooks never
-receive these fields, and the desktop app does not run `statusLine`.
-Reload Claude after installing.
+For Claude Code Pro/Max, load the [Claude quota plugin](../../../integrations/claude-usage/README.md). It also works in the desktop app,
+which does not run `statusLine`.
 
 Terminal-only setups can instead set `statusLine.command` to
 `/path/to/venv/bin/axon-resources claude-statusline`, which also prints a small quota
@@ -85,8 +76,7 @@ and `AXON_CLAUDE_ACCOUNT` label distinct accounts; both default to `primary` (or
 `AXON_RESOURCE_ACCOUNT`). Machines using the same alias report the same account,
 not additive usage. The dashboard displays the latest observation, with stale
 and expired readings labeled explicitly. Choose different aliases for different
-subscriptions. The collector can live in a separate reporter virtualenv so normal
-agent-plugin syncs do not remove it.
+subscriptions.
 
 For macOS, a user LaunchAgent with `StartInterval=60`, `RunAtLoad=true` and
 `ProgramArguments=["/path/to/venv/bin/axon-resources", "codex"] keeps Codex fresh.

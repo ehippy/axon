@@ -15,7 +15,8 @@ SANDBOXES = ('read-only', 'workspace-write')
 # Claude permission modes the runner will pass. bypassPermissions is never one:
 # an unattended turn may only do what the host's own allow rules already permit.
 PERMISSION_MODES = ('dontAsk', 'acceptEdits', 'plan', 'manual', 'auto')
-RESUME_AGENTS = ('claude', 'codex')
+RESUME_AGENTS = ('claude', 'codex', 'pi', 'opencode', 'hermes')
+RESUME_DEFAULT = ('claude', 'codex')
 
 
 class Policy:
@@ -79,7 +80,7 @@ def load(path=None):
     resume = None
     if isinstance(raw.get('resume'), dict):
         entry = raw['resume']
-        resume = {'agents': [a for a in (str(a) for a in entry.get('agents', RESUME_AGENTS)) if a in RESUME_AGENTS],
+        resume = {'agents': [a for a in (str(a) for a in entry.get('agents', RESUME_DEFAULT)) if a in RESUME_AGENTS],
                   'permission_mode': str(entry.get('permission_mode', 'dontAsk')),
                   'sandbox': str(entry.get('sandbox', 'workspace-write'))}
     return Policy(server=raw.get('server'), allow=allow, executable=raw.get('executable', {}),

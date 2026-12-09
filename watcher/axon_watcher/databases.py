@@ -95,15 +95,22 @@ class OpenCode:
         return [p for p in (home / 'opencode.db',) if p.exists()]
 
     @staticmethod
-    def sessions(db):
-        return 'session_v2' if 'session_v2' in tables(db) else 'session'
+    def homes(db, ids=None, since=None):
+        """{session: its table}. Two generations of OpenCode can share one database; a session in both is read where it last changed."""
+        found = {}
+        for table in sorted({'session', 'session_v2'} & tables(db)):
+            where, values = ('id IN (%s)' % marks(ids), ids) if ids is not None else ('parent_id IS NULL AND time_updated>=?', (since * 1000,))
+            for key, at in db.execute('SELECT id, time_updated FROM %s WHERE %s' % (table, where), values):
+                if key not in found or at >= found[key][1]:
+                    found[key] = (table, at)
+        return {key: table for key, (table, _) in found.items()}
 
     def changes(self, db, cursor, tracked, since):
         """Rows are rewritten as a turn runs, so read each live session's newest turn instead of following ids."""
-        table = self.sessions(db)
-        ids = {i for (i,) in db.execute('SELECT id FROM %s WHERE parent_id IS NULL AND time_updated>=?' % table, (since * 1000,))}
+        homes = self.homes(db, since=since)
+        homes |= self.homes(db, ids=list(set(tracked) | set(homes)))
         found = []
-        for session in sorted(ids | set(tracked)):
+        for session, table in sorted(homes.items()):
             found += [(session, entry) for entry in (self.v2 if table == 'session_v2' else self.v1)(db, session)]
         return None, found
 
@@ -142,13 +149,14 @@ class OpenCode:
             yield self.entry(*last)
 
     def describe(self, db, ids):
+        homes = self.homes(db, ids=list(ids))
         return {row[0]: {'cwd': row[1], 'title': '' if (row[2] or '').startswith(self.UNTITLED) else row[2],
                          'created': row[3] / 1000, 'ended': None,
                          'tokens': {'input': row[4] + row[5] + row[6], 'cached': row[5], 'output': row[7]}}
-                for row in db.execute(
+                for table in sorted(set(homes.values())) for mine in [[i for i in ids if homes.get(i) == table]] for row in db.execute(
                     """SELECT id, directory, title, time_created, COALESCE(tokens_input,0), COALESCE(tokens_cache_read,0),
                               COALESCE(tokens_cache_write,0), COALESCE(tokens_output,0)
-                       FROM %s WHERE id IN (%s)""" % (self.sessions(db), marks(ids)), ids)}
+                       FROM %s WHERE id IN (%s)""" % (table, marks(mine)), mine)}
 
 
 DATABASES = {'hermes': Hermes(), 'opencode': OpenCode()}

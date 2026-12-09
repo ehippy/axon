@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import sys
 
-from axon_reporter import report
+from axon_reporter import credentials, report
 from . import watch
 
 DEPLOY = Path(__file__).resolve().parents[1] / 'deploy'
@@ -40,7 +40,7 @@ def install(apply):
     if (both := watch.plugin_hooks_present()):
         print('note: Axon plugin hooks are still installed for %s; remove them first or every session is reported twice:'
               % ', '.join(both))
-        print('      python3 ~/.local/share/axon/src/plugins/tools/manage.py uninstall %s --apply' % ' '.join(both))
+        print('      see "Removing the old plugins" in watcher/README.md')
     if not apply:
         print('(plan only; add --apply)')
         return 0
@@ -84,6 +84,7 @@ def main(argv=None):
     run = sub.add_parser('run', help='follow transcripts until stopped (the default)')
     run.add_argument('--interval', type=float, default=2.0)
     sub.add_parser('once', help='one pass, then exit')
+    sub.add_parser('enroll', help='get this host the credential replies need')
     sub.add_parser('status', help='what the watcher has seen recently')
     for name in ('install', 'uninstall'):
         sub.add_parser(name, help=name + ' the user service').add_argument('--apply', action='store_true')
@@ -92,6 +93,9 @@ def main(argv=None):
         return install(args.apply)
     if args.command == 'uninstall':
         return uninstall(args.apply)
+    if args.command == 'enroll':
+        print('credential stored in', credentials.enroll())
+        return 0
     if args.command == 'status':
         return status()
     if args.command == 'once':

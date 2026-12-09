@@ -27,6 +27,7 @@ from urllib.request import urlopen
 from axon_protocol import STATES, FIELDS, TERMINAL, capabilities, known_data, validate
 from axon_protocol.resources import parse_inference_metrics, validate_resource
 from axon_server.digest import Digests
+from axon_server.notify import Notifier, targets
 from axon_server.projects import ProjectStore
 
 # How long an auto-approved permission prompt stays invisible before the board admits
@@ -46,13 +47,15 @@ UPDATE_UNIT = 'axon-update.service'
 UPDATE_DEBOUNCE = 30
 WAKE_PATHS = {'pi-native':'pi', 'hermes-native':'hermes', 'opencode-native':'opencode',
               'codex-queue':'codex', 'claude-resume':'claude', 'claude-listener':'claude',
-              'codex-resume':'codex'}
+              'codex-resume':'codex', 'pi-resume':'pi', 'opencode-resume':'opencode', 'hermes-resume':'hermes'}
 WAKE_LEASE = 90
 NEEDS_YOU = 86400    # an unanswered question is worth raising this long
 SYNC_CURRENT = 7200  # a plugin sync older than this no longer says anything about the host
 # Host runners resume sessions nothing on the host is running (#18): input for a
 # session with wake consent whose process is gone is handed to that host's runner.
-RESUME_PATHS = {'claude': 'claude-resume', 'codex': 'codex-resume'}
+RESUME_PATHS = {agent: agent + '-resume' for agent in ('claude', 'codex', 'pi', 'opencode', 'hermes')}
+# A reply nobody could deliver for this long is stale: the question was likely answered at the keyboard.
+RESUME_WAIT = 3600
 # An armed in-session listener takes input within a second; the runner only sees
 # input older than this, so a live session always wins the race.
 RESUME_GRACE = 10
@@ -472,9 +475,10 @@ class Journal(ProjectStore):
         return usage
 
     def activity_times(self):
-        """Heartbeat freshness must not reshuffle work; heartbeat-only sessions use first sighting."""
+        """Heartbeat freshness must not reshuffle work, but a status line is news even on a heartbeat.
+        Sessions with neither use first sighting."""
         with self.connect() as db:
-            rows = db.execute("SELECT source, session, COALESCE(MAX(CASE WHEN kind!='heartbeat' THEN at END), MIN(at)) AS activity_at FROM events GROUP BY source, session").fetchall()
+            rows = db.execute("SELECT source, session, COALESCE(MAX(CASE WHEN kind!='heartbeat' OR json_extract(payload,'$.data.step')<>'' THEN at END), MIN(at)) AS activity_at FROM events GROUP BY source, session").fetchall()
         return {(row['source'], row['session']): row['activity_at'] for row in rows}
 
     def archive(self, source, session, archived):
@@ -767,9 +771,9 @@ class Journal(ProjectStore):
                     ' LEFT JOIN message_claims c ON c.message_id=m.id'
                     ' LEFT JOIN session_archives a ON a.source=m.source AND a.session=m.session'
                     ' LEFT JOIN resume_holds h ON h.source=m.source AND h.session=m.session AND h.until_at>?'
-                    ' WHERE m.delivered_at IS NULL AND (c.until_at IS NULL OR c.until_at<=?) AND m.at<=?'
+                    ' WHERE m.delivered_at IS NULL AND (c.until_at IS NULL OR c.until_at<=?) AND m.at<=? AND m.at>=?'
                     ' AND a.session IS NULL AND h.session IS NULL'
-                    ' GROUP BY m.source, m.session ORDER BY MIN(m.at)', (now, now, now - RESUME_GRACE)).fetchall()
+                    ' GROUP BY m.source, m.session ORDER BY MIN(m.at)', (now, now, now - RESUME_GRACE, now - RESUME_WAIT)).fetchall()
                 for row in candidates:
                     payload = json.loads(row['payload'])
                     if payload.get('machine') == machine and payload.get('agent') in agents and dormant(payload, now):
@@ -781,7 +785,7 @@ class Journal(ProjectStore):
                     rows = [dict(r) for r in db.execute(
                         'SELECT m.* FROM messages m LEFT JOIN message_claims c ON c.message_id=m.id'
                         ' WHERE source=? AND session=? AND delivered_at IS NULL AND (c.until_at IS NULL OR c.until_at<=?)'
-                        ' ORDER BY at LIMIT 100', (source, session, now)).fetchall()]
+                        ' AND m.at>=? ORDER BY at LIMIT 100', (source, session, now, now - RESUME_WAIT)).fetchall()]
                     for row in rows:
                         row['claim_token'] = lease
                         db.execute('INSERT OR REPLACE INTO message_claims VALUES(?,?,?,?)',
@@ -1565,6 +1569,14 @@ def main():
     p.add_argument('--summary-model', default=os.environ.get('AXON_SUMMARY_MODEL'), help='Model to ask at --summary-url')
     p.add_argument('--summary-key-file', default=os.environ.get('AXON_SUMMARY_KEY_FILE'),
                    help='File holding the key for --summary-url, if it wants one')
+    p.add_argument('--notify', action='append', default=os.environ.get('AXON_NOTIFY', '').split(), metavar='KIND=URL',
+                   help='Tell mirror=URL (Glass) or ntfy=URL/TOPIC when an agent has a question; repeat per kind')
+    p.add_argument('--notify-token-file', action='append', default=os.environ.get('AXON_NOTIFY_TOKEN_FILE', '').split(), metavar='KIND=FILE',
+                   help='File holding the token a --notify target wants')
+    p.add_argument('--notify-after', type=float, default=os.environ.get('AXON_NOTIFY_AFTER', '120'), metavar='SECONDS',
+                   help='How long a question may wait before it is sent (default 120)')
+    p.add_argument('--notify-page', default=os.environ.get('AXON_NOTIFY_PAGE'), metavar='URL',
+                   help="This page's address as the phone reaches it, for a link in ntfy messages")
     p.add_argument('--updater', type=Path, default=os.environ.get('AXON_UPDATER_ROOT'),
                    help='Deploy root kept by axon_update.py; enables GET /update and token-protected POST /update')
     args = p.parse_args()
@@ -1587,6 +1599,10 @@ def main():
         p.error('--summary-url and --summary-model go together')
     if args.summary_url and (urlsplit(args.summary_url).scheme not in ('http', 'https') or not urlsplit(args.summary_url).netloc):
         p.error('--summary-url must be a complete http(s) URL')
+    try:
+        notify = targets(args.notify, args.notify_token_file)
+    except ValueError as exc:
+        p.error(str(exc))
     token = Path(args.input_token_file).read_text().strip() if args.input_token_file else None
     if args.input_token_file and len(token or '') < 16:
         p.error('--input-token-file must hold a token of at least 16 characters')
@@ -1608,6 +1624,10 @@ def main():
         writer = threading.Thread(target=digests.run, args=(stop, None if args.no_mqtt else args.broker, args.broker_port), daemon=True)
         writer.start(); threads.append(writer)
         logging.info('Digests by %s at %s', args.summary_model, args.summary_url)
+    if notify:
+        notifier = threading.Thread(target=Notifier(journal, notify, args.notify_after, args.notify_page).run, args=(stop,), daemon=True)
+        notifier.start(); threads.append(notifier)
+        logging.info('Questions go to %s after %g seconds', ', '.join(kind for kind, _, _ in notify), args.notify_after)
     server = ThreadingHTTPServer((args.listen, args.port), handler(journal, web=not args.no_web, token=token, stop=stop, updater=args.updater,
         prometheus_url=args.prometheus, inference=inference, allow_legacy_claims=args.allow_legacy_claims and not args.require_host_credentials,
         digests=digests))

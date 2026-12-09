@@ -6,6 +6,7 @@ key only; this module finds the agent's own session id and folder in the agent's
 local store, checks the agent's own liveness, and continues the session with the
 agent's native resume. Nothing about the session leaves the host but the outcome."""
 import fcntl
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import urllib.parse
 from . import config
 
 RESUME_TIMEOUT = 90
+LAUNCH_GRACE = 5  # a headless agent that has not failed by now has started
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
 
@@ -202,7 +204,7 @@ def resume_codex(key, messages, settings, executable=None, log_dir=None):
     try:
         with log_path.open('a', encoding='utf-8', errors='replace') as log_file:
             proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.DEVNULL,
-                                    stdout=log_file, stderr=subprocess.STDOUT)
+                                    stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as error:
         raise Refused('launch_failed: %s' % type(error).__name__) from None
     deadline = time.time() + RESUME_TIMEOUT
@@ -219,7 +221,119 @@ def resume_codex(key, messages, settings, executable=None, log_dir=None):
     raise Refused('launch_timeout')
 
 
-RESUMERS = {'claude': resume_claude, 'codex': resume_codex}
+def find_pi(key):
+    """(session id, cwd) from the header line of a Pi session file."""
+    home = Path(os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi/agent')
+    for path in (home / 'sessions').glob('*/*.jsonl'):
+        try:
+            with path.open(encoding='utf-8', errors='replace') as lines:
+                head = json.loads(lines.readline())
+        except (OSError, ValueError):
+            continue
+        if isinstance(head, dict) and isinstance(head.get('id'), str) and session_key(head['id']) == key:
+            return head['id'], Path(head['cwd']) if head.get('cwd') else None
+    return None, None
+
+
+def rows(path, sql):
+    try:
+        with closing(sqlite3.connect('%s?mode=ro' % path.resolve().as_uri(), uri=True, timeout=1)) as db:
+            return db.execute(sql).fetchall()
+    except (OSError, sqlite3.Error):
+        return []
+
+
+def processes(name):
+    """[(pid, words)] of the named program where it runs, itself or through an interpreter such as node."""
+    try:
+        done = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused('liveness_unknown') from None
+    if done.returncode:
+        raise Refused('liveness_unknown')
+    found = []
+    for line in done.stdout.splitlines():
+        pid, _, command = line.strip().partition(' ')
+        words = command.split()
+        if any(os.path.basename(word) == name for word in words[:2]):
+            found.append((int(pid), words))
+    return found
+
+
+def folder_of(pid):
+    """A process's working folder; None once it is gone."""
+    try:
+        if os.path.isdir('/proc/self'):
+            return os.path.realpath(os.readlink('/proc/%d/cwd' % pid))
+        done = subprocess.run(['lsof', '-a', '-p', str(pid), '-d', 'cwd', '-Fn'], capture_output=True, text=True, timeout=10)
+        return next((os.path.realpath(line[1:]) for line in done.stdout.splitlines() if line.startswith('n')), None)
+    except FileNotFoundError:
+        return None
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused('liveness_unknown') from None
+
+
+def launch(command, cwd, key, log_dir, env=None):
+    """Run one headless turn that outlives this process; its output stays in a private log on the host."""
+    path = (log_dir or Path('.')) / ('resume-%s.log' % key[:8])
+    try:
+        with open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), 'w') as log_file:
+            proc = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT,
+                                    start_new_session=True, env={**os.environ, **(env or {})})
+    except OSError as error:
+        raise Refused('launch_failed: %s' % type(error).__name__) from None
+    try:
+        if proc.wait(LAUNCH_GRACE):
+            lines = path.read_text(errors='replace').strip().splitlines()
+            raise Refused('launch_failed: ' + tail_of(lines[-1] if lines else '', proc.returncode))
+    except subprocess.TimeoutExpired:
+        pass
+    return 'resumed headless'
+
+
+def resume_pi(key, messages, settings, executable=None, log_dir=None):
+    session, cwd = find_pi(key)
+    if not session:
+        raise Refused('session_not_found')
+    if not cwd or not cwd.is_dir():
+        raise Refused('project_path_missing')
+    # Pi keeps no lock, so a Pi running in the same folder may be this session.
+    if any(folder_of(pid) == os.path.realpath(cwd) for pid, _ in processes('pi')):
+        raise Refused('session_open')
+    return launch([executable or 'pi', '-p', '--session', session, delivery(messages)], cwd, key, log_dir)
+
+
+def resume_opencode(key, messages, settings, executable=None, log_dir=None):
+    home = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'opencode/opencode.db'
+    # Two generations of OpenCode share the database, each with its own table.
+    known = rows(home, 'SELECT id, directory FROM session_v2') + rows(home, 'SELECT id, directory FROM session')
+    session, cwd = next(((i, Path(d)) for i, d in known if session_key(i) == key and d), (None, None))
+    if not session:
+        raise Refused('session_not_found')
+    if not cwd.is_dir():
+        raise Refused('project_path_missing')
+    # A window can show any session, whatever folder it was opened in. The background server is not a window.
+    if any('serve' not in words for _, words in processes('opencode')):
+        raise Refused('session_open')
+    return launch([executable or 'opencode', 'run', '--session', session, delivery(messages)], cwd, key, log_dir)
+
+
+def resume_hermes(key, messages, settings, executable=None, log_dir=None):
+    home = Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes')
+    for path in (home / 'state.db', *home.glob('profiles/*/state.db')):
+        for session, cwd, ended in rows(path, 'SELECT id, cwd, ended_at FROM sessions'):
+            if session_key(session) != key:
+                continue
+            if not ended:  # a chat window, the desktop app or the gateway still owns it
+                raise Refused('session_open')
+            if cwd and not Path(cwd).is_dir():
+                raise Refused('project_path_missing')
+            return launch([executable or 'hermes', 'chat', '-Q', '--resume', session, '-q', delivery(messages)],
+                          cwd or Path.home(), key, log_dir, {'HERMES_HOME': str(path.parent)})
+    raise Refused('session_not_found')
+
+
+RESUMERS = {'claude': resume_claude, 'codex': resume_codex, 'pi': resume_pi, 'opencode': resume_opencode, 'hermes': resume_hermes}
 
 
 def run_once(server, machine, credential, policy, wait, post, log=print, log_dir=None):
@@ -242,7 +356,7 @@ def run_once(server, machine, credential, policy, wait, post, log=print, log_dir
     try:
         if resumer is None or agent not in policy.resume['agents']:
             raise Refused('not_allowed')
-        kwargs = {'log_dir': log_dir} if agent == 'codex' else {}
+        kwargs = {} if agent == 'claude' else {'log_dir': log_dir}
         detail, refusal = resumer(key, messages, policy.resume, policy.executable.get(agent), **kwargs), None
     except QueuedWakeFailed:
         detail, refusal, warning = 'queued in Codex; automatic wake failed', None, 'codex_queue_wake_failed'

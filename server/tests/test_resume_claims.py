@@ -127,7 +127,7 @@ class ResumeClaimTests(unittest.TestCase):
         with urlopen(Request(base, data=b'', method='POST', headers={'Authorization': 'Bearer ' + self.credential}), timeout=5) as response:
             self.assertEqual(json.load(response)['resume']['agent'], 'claude')
         with urlopen(base.split('/hosts')[0] + '/health', timeout=5) as response:
-            self.assertEqual(json.load(response)['host_resume'], ['claude', 'codex'])
+            self.assertEqual(json.load(response)['host_resume'], ['claude', 'codex', 'hermes', 'opencode', 'pi'])
 
 
 if __name__ == '__main__':
