@@ -2,10 +2,13 @@
 
 Databases are opened read-only and only when their files changed. The queries select ids, roles,
 times, finish reasons, tool names, token counts, folders and titles. The start of an untitled Hermes
-session's first prompt is read to name it; other message text, tool arguments and output never are.
+session's first prompt is read to name it. A Hermes message that shares a file (a `MEDIA:/path` line
+in a reply, or `@image:/path` for a picture you sent) is read for those paths alone; other message
+text, tool arguments and output never are.
 
 changes() yields (session, line) in order, a line being {'kind': 'user'|'tool'|'end', 'at': seconds}
-with 'id' for a user turn and 'name' for a tool. describe() gives what a session row says now.
+with 'id' for a user turn, 'name' for a tool, and 'media' listing the paths a Hermes message shared,
+keyed by its 'message'. describe() gives what a session row says now.
 """
 from contextlib import closing
 import os
@@ -15,6 +18,9 @@ import sqlite3
 
 from . import sources
 
+# How Hermes marks a file in a message: a reply sends one with a MEDIA line, and a picture sent in arrives as @image.
+HERMES_SHARED = re.compile(r'^[ \t]*MEDIA:[ \t]*(/[^\n]*?)[ \t`"\']*$', re.M)
+HERMES_SENT = re.compile(r'(?:^|\s)@image:(/\S+)')
 HERMES_BACKLOG = 2000  # messages looked at on first sight; the staleness check drops the old ones
 CHUNK = 5000
 
@@ -53,23 +59,30 @@ class Hermes:
         if cursor is None or cursor > newest:
             cursor = max(0, newest - HERMES_BACKLOG)
         found, read = [], 0
-        for key, session, role, finish, name, has_tools, kind, at in db.execute(
+        for key, session, role, finish, name, has_tools, kind, at, shares in db.execute(
                 """SELECT m.id, m.session_id, m.role, m.finish_reason,
                           CASE WHEN json_valid(m.tool_calls) THEN json_extract(m.tool_calls, '$[#-1].function.name') END,
-                          COALESCE(m.tool_calls, '') NOT IN ('', '[]', 'null'), m.display_kind, m.timestamp
+                          COALESCE(m.tool_calls, '') NOT IN ('', '[]', 'null'), m.display_kind, m.timestamp,
+                          CASE WHEN instr(m.content, 'MEDIA:') OR instr(m.content, '@image:/') THEN m.content END
                    FROM messages m JOIN sessions s ON s.id=m.session_id
                    WHERE m.id>? AND m.role IN ('user','assistant') AND COALESCE(s.source,'') NOT IN (%s)
                    ORDER BY m.id LIMIT %d""" % (marks(self.SKIP), CHUNK), (cursor, *self.SKIP)):
             cursor, read = key, read + 1
             if role == 'user':
                 if kind in (None, '', 'steer'):  # the rest are notices Hermes writes to itself
-                    found.append((session, {'kind': 'user', 'id': key, 'at': at}))
-            elif has_tools:
-                found.append((session, {'kind': 'tool', 'name': 'shell' if name == 'terminal' else name, 'at': at}))
+                    found.append((session, {'kind': 'user', 'id': key, 'at': at, **self.media(key, shares, HERMES_SENT)}))
+                continue
+            if has_tools:
+                entry = {'kind': 'tool', 'name': 'shell' if name == 'terminal' else name, 'at': at}
             else:
-                found.append((session, {'kind': 'end', 'at': at,
-                                        'activity': 'interrupted' if finish == 'interrupted' else None}))
+                entry = {'kind': 'end', 'at': at, 'activity': 'interrupted' if finish == 'interrupted' else None}
+            found.append((session, {**entry, **self.media(key, shares, HERMES_SHARED)}))
         return cursor if read == CHUNK else newest, found
+
+    @staticmethod
+    def media(key, text, pattern):
+        paths = pattern.findall(text) if text else []
+        return {'message': key, 'media': paths} if paths else {}
 
     def describe(self, db, ids):
         # Hermes keeps titles unique by appending an id; that part says nothing on a board.

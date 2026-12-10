@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -137,6 +138,33 @@ class MediaTests(unittest.TestCase):
         os.environ['AXON_MEDIA'] = ''
         self.assertEqual(media.kinds(), set())
         self.assertIsNone(media.Ferry.configured(lambda *w: None))
+
+    def test_hermes_shares_and_pictures_sent_to_it_go_but_its_text_does_not(self):
+        os.environ.update({'AXON_WATCH_AGENTS': 'hermes', 'HERMES_HOME': str(self.root / 'hermes')})
+        (self.root / 'hermes').mkdir()
+        db = sqlite3.connect(self.root / 'hermes' / 'state.db', isolation_level=None); self.addCleanup(db.close)
+        db.execute("""CREATE TABLE sessions(id TEXT PRIMARY KEY, source TEXT, cwd TEXT, title TEXT, started_at REAL, ended_at REAL,
+                      input_tokens INT, cache_read_tokens INT, cache_write_tokens INT, output_tokens INT)""")
+        db.execute("""CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, finish_reason TEXT,
+                      tool_calls TEXT, display_kind TEXT, timestamp REAL)""")
+        now = self.clock.now
+        db.execute("INSERT INTO sessions VALUES('h1','local',?,'Morning',?,NULL,0,0,0,0)", (str(self.project), now - 5))
+        pick, sent, notes = self.project / 'pick 1.jpg', self.root / 'upload.png', self.root / 'notes.txt'
+        for path in (pick, sent):
+            path.write_bytes(PNG)
+        notes.write_text('secret')
+        def say(role, content, kind=None, tools=None):
+            db.execute('INSERT INTO messages(session_id,role,content,tool_calls,display_kind,timestamp) VALUES(?,?,?,?,?,?)',
+                       ('h1', role, content, tools, kind, now))
+        say('user', 'fix plz\n@image:%s' % sent)
+        say('user', '[MEDIA: nothing playing]\nMEDIA:%s' % pick, kind='hook')  # a notice Hermes wrote itself
+        say('tool', 'MEDIA:%s' % pick)
+        say('assistant', 'Here it is sk-ant-THISISAPROMPTSECRET1234567890\n\nMEDIA:%s\nMEDIA: %s' % (pick, notes))
+        watch.Watcher(clock=self.clock, claude_listing=lambda: set(), codex_check=lambda t: False, ferry=self.ferry).once()
+        self.drain()
+        self.assertEqual(sorted(b['name'] for b in self.sent), ['pick 1.jpg', 'upload.png'])
+        self.assertTrue(all(b['kind'] == 'shared' and not b.get('caption') for b in self.sent))
+        self.assertNotIn('THISISAPROMPTSECRET', json.dumps(self.sent))
 
     def test_an_upload_the_server_cannot_take_yet_is_retried_then_dropped(self):
         answers = [False, True]

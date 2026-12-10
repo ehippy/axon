@@ -284,13 +284,16 @@ class Watcher:
                 state, before = row['state'], json.dumps(row['state'], sort_keys=True)
                 state['cwd'], state['tokens'] = info['cwd'] or state.get('cwd'), info['tokens']
                 state['origin'] = info.get('origin')
-                signals = []
+                signals, shown = [], []
                 for entry in lines.get(session, ()):
                     state['last_at'] = entry['at']
                     signals.extend(databases.line(entry, state))
+                    shown += media.database(entry)
                 self.emit(source.agent, key, state, signals)
                 if not state.get('seen_at'):
                     continue  # history only
+                if self.ferry and shown:
+                    self.ferry.offer(source.agent, state, shown)
                 self.files[key] = row
                 present.add(key)
                 if sources.titles_enabled():
