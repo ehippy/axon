@@ -452,6 +452,17 @@ function mediaLink(item, className) {
   const link=node('a',className);link.href=item.url;link.target='_blank';link.rel='noopener';link.title=mediaLabel(item);
   link.append(mediaThumb(item,'media-thumb'));return link;
 }
+// A card's row of square thumbnails, newest first; the last says how many more there are.
+function cardMedia(media) {
+  const shown=(media.recent || [media.latest]).slice(0,6), strip=node('div','card-media');
+  shown.forEach((item,i)=>{
+    const tile=node('span','card-tile');tile.title=mediaLabel(item);tile.append(mediaThumb(item,'card-thumb'));
+    const more=media.count-shown.length;
+    if (i===shown.length-1 && more>0) { tile.classList.add('more');tile.append(node('span','media-count','+'+(more+1))); }
+    strip.append(tile);
+  });
+  return strip;
+}
 function sessionOf(item) { return state.sessions.find(row=>row.source===item.source && row.session===item.session); }
 function mediaTile(item, row) {
   const tile=node('figure','media-tile '+agentClass(row||{}));tile.append(mediaLink(item,'media-open'));
@@ -497,11 +508,7 @@ function card(row, grouped=false) {
   button.classList.toggle('grouped-card',grouped);
   button.setAttribute('aria-label',agentName(row)+' on '+hostName(row)+': '+(row.project || 'Unassigned project')+' — '+(workTitle(row))+' — '+LABEL[label]+' — '+row.session.slice(0,8));
   button.append(project,node('h3','work-title',workTitle(row)),node('p','card-step',detail || 'No further update reported.'));
-  if (row.media) {
-    const strip=node('div','card-media');strip.append(mediaThumb(row.media.latest,'card-thumb'));
-    if (row.media.count>1) strip.append(node('span','media-count','+'+(row.media.count-1)));
-    button.append(strip);
-  }
+  if (row.media) button.append(cardMedia(row.media));
   button.append(bottom);
   button.addEventListener('click',()=>openSession(row));
   const shell=node('div','card-shell'+(state.compose===key(row)?' composing':''));shell.dataset.composeKey=key(row);
