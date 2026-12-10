@@ -70,8 +70,14 @@ class MediaTests(unittest.TestCase):
         self.post(item('b', PNG + b'x', at=now), self.credential)
         row = json.loads(self.get('/sessions')[0])['sessions'][0]
         self.assertEqual((row['media']['count'], row['media']['latest']['id']), (2, 'b'))
+        self.assertEqual([m['id'] for m in row['media']['recent']], ['b', 'a'])  # newest first, for the card's row
         gallery = json.loads(self.get('/media?since=%d' % (now - 30))[0])['media']
         self.assertEqual([m['id'] for m in gallery], ['b'])
+        for n in range(8):
+            self.post(item('c%d' % n, PNG + bytes([n]), at=now + n), self.credential)
+        row = json.loads(self.get('/sessions')[0])['sessions'][0]
+        self.assertEqual(row['media']['count'], 10)
+        self.assertEqual([m['id'] for m in row['media']['recent']], ['c7', 'c6', 'c5', 'c4', 'c3', 'c2'])
 
     def test_the_server_believes_the_bytes_not_the_host(self):
         for bad in (item(data=b'#!/bin/sh\nrm -rf /\n'), item(data=b'<html><script>1</script></html>'),

@@ -48,6 +48,7 @@ MEDIA_KINDS = ('shared', 'screenshot')
 MEDIA_LIMIT = 8 << 20
 MEDIA_CAPTION = 400
 MEDIA_LIST = 500
+MEDIA_CARD = 6  # thumbnails a board card shows
 MEDIA_DIGEST = re.compile(r'[0-9a-f]{64}')
 MEDIA_NAME = re.compile(r'[^/\\\0]{1,200}')
 
@@ -692,16 +693,18 @@ class Journal(ProjectStore):
         with self.connect() as db:
             return [self.media_row(r) for r in db.execute(sql, (*values, max(1, min(int(limit), MEDIA_LIST))))]
 
-    def media_latest(self):
-        """Per session: how many media it has and its newest, for the board's cards."""
+    def media_latest(self, recent=None):
+        """Per session: how many media it has, its newest few (newest first) and the newest, for the board's cards."""
         with self.connect() as db:
-            rows = db.execute('''SELECT m.source,m.session,m.id,m.at,m.kind,m.caption,m.name,m.mime,m.size,m.digest,c.n
-                                 FROM media m JOIN (SELECT source,session,COUNT(*) n,MAX(at) newest FROM media GROUP BY source,session) c
-                                 ON m.source=c.source AND m.session=c.session AND m.at=c.newest ORDER BY m.rowid''').fetchall()
+            rows = db.execute('''SELECT source,session,id,at,kind,caption,name,mime,size,digest,n FROM
+                                   (SELECT *,ROW_NUMBER() OVER (PARTITION BY source,session ORDER BY at DESC,rowid DESC) place,
+                                           COUNT(*) OVER (PARTITION BY source,session) n FROM media)
+                                 WHERE place<=? ORDER BY source,session,place''', (recent or MEDIA_CARD,)).fetchall()
         latest = {}
         for row in rows:
             item = self.media_row({k: row[k] for k in row.keys() if k != 'n'})
-            latest[(row['source'], row['session'])] = {'count': row['n'], 'latest': item}
+            entry = latest.setdefault((row['source'], row['session']), {'count': row['n'], 'latest': item, 'recent': []})
+            entry['recent'].append(item)
         return latest
 
     def media_file(self, digest):
