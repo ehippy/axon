@@ -12,7 +12,7 @@ It publishes through the shared reporter, with its outbox, host identity and ses
 | Claude Code | `~/.claude/projects/*/*.jsonl` (`CLAUDE_CONFIG_DIR`) | turn start, tool activity, end of turn, interrupt, tokens, the session's generated title as its goal, exit |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` (`CODEX_HOME`) | turn start, tool activity, end of turn, interrupt, tokens, the thread's name as its goal, exit |
 | Pi | `~/.pi/agent/sessions/*/*.jsonl` (`PI_CODING_AGENT_DIR`) | turn start, tool activity, end of turn, interrupt, tokens, a name set with `/name` as its goal |
-| Hermes | `~/.hermes/state.db`, also per profile (`HERMES_HOME`) | turn start, tool activity, end of turn, interrupt, tokens, title as its goal, exit |
+| Hermes | `~/.hermes/state.db`, also per profile (`HERMES_HOME`) | turn start, tool activity, end of turn, interrupt, tokens, title as its goal, exit, shared files |
 | OpenCode | `~/.local/share/opencode/opencode.db` (`XDG_DATA_HOME`) | turn start, tool activity, end of turn, tokens, title as its goal |
 
 Hermes cron jobs and the subagents of Codex, Hermes and OpenCode are left out: they are not
@@ -60,9 +60,10 @@ failure is logged once, and the next try comes a minute later.
 
 ## Media
 
-Off by default. With media on, the dashboard shows what Claude Code sessions show you: files they
-hand you with `SendUserFile`, and the newest picture they looked at (browser, simulator and desktop
-screenshots, images they read). In `~/.config/axon/env`:
+Off by default. With media on, the dashboard shows what sessions show you: files Claude Code hands
+you with `SendUserFile` and Hermes sends with a `MEDIA:` line, pictures you send Hermes, and the newest
+picture a Claude Code session looked at (browser, simulator and desktop screenshots, images it read).
+In `~/.config/axon/env`:
 
 ```sh
 AXON_MEDIA=shared,screenshots       # or all, or just one of them

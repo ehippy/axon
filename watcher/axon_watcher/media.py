@@ -1,6 +1,7 @@
 """Ferry what agents show to the dashboard: files they shared, and the newest picture they looked at.
 
-Off unless AXON_MEDIA names kinds: `shared` (files a Claude session handed you with SendUserFile),
+Off unless AXON_MEDIA names kinds: `shared` (files a Claude session handed you with SendUserFile, or
+a Hermes session sent with a MEDIA line, and pictures you sent Hermes),
 `screenshots` (images in tool results: browser, simulator and desktop screenshots, pictures it read),
 or `all`. Pictures cannot be masked the way text is, so whatever was on screen goes along.
 
@@ -53,13 +54,8 @@ def claude(line, state, at):
             if block.get('type') != 'tool_use' or block.get('name') not in SHARE_TOOLS:
                 continue
             caption = arguments.get('caption') if isinstance(arguments.get('caption'), str) else ''
-            for i, name in enumerate(arguments.get('files') or []):
-                if isinstance(name, str) and Path(name).suffix.lower() in SUFFIXES:
-                    path = Path(name).expanduser()
-                    if not path.is_absolute() and state.get('cwd'):
-                        path = Path(state['cwd']) / path
-                    found.append(('shared', '%s-%s-%d' % (line['uuid'], block.get('id', ''), i), at,
-                                  {'path': str(path), 'caption': caption}))
+            found += shared('%s-%s' % (line['uuid'], block.get('id', '')), arguments.get('files') or [], at,
+                            state.get('cwd'), caption)
     elif line.get('type') == 'user':
         images = []
         for block in blocks:
@@ -69,6 +65,23 @@ def claude(line, state, at):
         if images:
             found.append(('screenshot', line['uuid'], at, {'data': images[-1]['data']}))
     return found
+
+
+def shared(prefix, paths, at, cwd=None, caption=''):
+    """Shared-file items for these paths, keeping only the kinds the dashboard shows."""
+    found = []
+    for i, name in enumerate(paths):
+        if isinstance(name, str) and Path(name).suffix.lower() in SUFFIXES:
+            path = Path(name).expanduser()
+            if not path.is_absolute() and cwd:
+                path = Path(cwd) / path
+            found.append(('shared', '%s-%d' % (prefix, i), at, {'path': str(path), 'caption': caption}))
+    return found
+
+
+def database(entry):
+    """Shared-file items one line from an agent's database names (Hermes MEDIA and @image paths)."""
+    return shared('m%s' % entry.get('message'), entry.get('media') or [], entry.get('at'))
 
 
 def post(server, source, key, credential, body):
