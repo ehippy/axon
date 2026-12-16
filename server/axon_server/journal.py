@@ -113,6 +113,7 @@ START_LIMIT = 64
 WEB_ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
                           '/ui/app.css': ('app.css', 'text/css; charset=utf-8'),
                           '/ui/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+                          '/ui/logo.svg': ('logo.svg', 'image/svg+xml'),
                           '/ui/favicon.svg': ('favicon.svg', 'image/svg+xml'),
                           '/ui/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
                           **{f'/ui/icons/{name}.svg': (f'icons/{name}.svg', 'image/svg+xml')
