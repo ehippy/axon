@@ -8,10 +8,9 @@ let timer;
 function workTitle(row) { return row.goal || row.title || row.step || row.outcome || row.topic || agentName(row)+' on '+hostName(row); }
 const loadedVersion=document.documentElement.dataset.axonVersion;
 const RELOAD_STATE='axon:reload-state';
-let restoredDraft=null;
 try {
   const saved=JSON.parse(sessionStorage.getItem(RELOAD_STATE)||'null');
-  if (saved) {state.drafts=saved.drafts||{};state.compose=saved.compose||null;restoredDraft=saved.detail||null;}
+  if (saved) {state.drafts=saved.drafts||{};state.compose=saved.compose||null;if(saved.detail?.text) state.drafts[key(saved.detail)]=saved.detail.text;} // detail: saved by an older page
   sessionStorage.removeItem(RELOAD_STATE);
 } catch {}
 function observeVersion(response) {
@@ -19,10 +18,9 @@ function observeVersion(response) {
   if (!loadedVersion || !version || loadedVersion===version || state.reloading) return;
   // Let an in-flight send settle before capturing its draft or navigating away.
   if (document.querySelector('.message-form button:disabled, .card-composer .send-button:disabled')) return;
-  const detail=state.selected ? {...state.selected,text:$('message-text').value} : null;
-  const saved={drafts:state.drafts,compose:state.compose,detail};
+  const saved={drafts:state.drafts,compose:state.compose};
   try {sessionStorage.setItem(RELOAD_STATE,JSON.stringify(saved));}
-  catch {if(detail?.text || Object.values(state.drafts).some(Boolean)) return;}
+  catch {if(Object.values(state.drafts).some(Boolean)) return;}
   state.reloading=true;route();location.reload();
 }
 async function checkVersion() {
@@ -1180,7 +1178,7 @@ function renderDetail(row) {
 function growComposer() { const text=$('message-text');text.style.height='auto';if (text.scrollHeight) text.style.height=text.scrollHeight+2+'px'; }
 async function openSession(row) {
   state.selected={source:row.source,session:row.session};state.detailEvents=[];state.detailBefore=null;state.detailMore=false;state.detailRendered='';state.detailMessages=[];state.detailTranscript=[];state.detailMedia=[];
-  $('message-text').value=restoredDraft && key(restoredDraft)===key(row) ? restoredDraft.text : '';restoredDraft=null;$('message-status').textContent='';$('session-input').hidden=true;
+  $('message-text').value=state.drafts[key(row)]||'';$('message-status').textContent='';$('session-input').hidden=true;
   $('detail-content').replaceChildren(node('h2','','Loading session…'));
   if (!$('session-dialog').open) $('session-dialog').showModal();
   growComposer();route();await loadDetail(false);
@@ -1225,12 +1223,15 @@ async function sendMessage(event) {
   if (!selected || !text) return;
   $('message-send').disabled=true;$('message-status').textContent='Sending…';
   const row=state.sessions.find(item=>key(item)===key(selected)) || selected, result=await postMessage(row,text);
-  $('message-status').textContent=result.message;$('message-send').disabled=false;
-  if (result.ok) {$('message-text').value='';growComposer();}
+  $('message-send').disabled=false;
+  const id=key(selected), here=state.selected && key(state.selected)===id;
+  if (result.ok && (state.drafts[id]||'').trim()===text) {delete state.drafts[id];if (here) {$('message-text').value='';growComposer();}}
+  if (!here) return; // another session is open now: its draft and status are its own
+  $('message-status').textContent=result.message;
   state.detailScroll='bottom';await loadDetail(false);
 }
 $('message-form').addEventListener('submit',sendMessage);
-$('message-text').addEventListener('input',growComposer);
+$('message-text').addEventListener('input',()=>{if (state.selected) state.drafts[key(state.selected)]=$('message-text').value;growComposer();});
 $('message-text').addEventListener('keydown',event=>{if(event.key==='Enter' && !event.shiftKey && !event.isComposing) sendMessage(event);});
 $('token-form').addEventListener('submit',event=>{event.preventDefault();const value=$('token-input').value.trim();if(!value) return;storeToken(value);$('token-input').value='';$('message-status').textContent='';loadDetail(false);});
 function filtersChanged() { state.events=[];state.before=null;route();refresh(); }
