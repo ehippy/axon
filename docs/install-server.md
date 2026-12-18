@@ -221,9 +221,10 @@ There is no additional browser polling service or provider login on the server.
 ## Token totals
 
 The Codex and Claude panels show tokens sent up and received over the top bar's
-time horizon, summed across every host and session. The Claude and Codex hooks read
-running totals from the session's own transcript (`transcript_path`), keeping only
-usage numbers and resuming where the last read stopped, and attach them to lifecycle
+time horizon, summed across every host and session, and each session's card shows its
+own running totals (`↑` sent, `↓` received; its details add the cached share). The
+watcher reads them from the session's own transcript or database, keeping only usage
+numbers and resuming where the last read stopped, and attaches them to lifecycle
 reports as `tokens: {input, cached, output}`. Sent-up counts include cached context,
 which dominates agent sessions; hover the line for the cached share. A session already
 running when the period starts counts from its first report inside the period. Claude

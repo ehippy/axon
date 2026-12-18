@@ -257,6 +257,13 @@ function tokenLine(tokens) {
   if (tokens.cached) line.title=Math.round(tokens.cached/Math.max(1,tokens.input)*100)+'% of tokens sent were cached'+(tokens.sessions ? ' · '+tokens.sessions+' sessions' : '');
   return line;
 }
+// One session's running totals, as its agent counts them.
+function sessionTokens(tokens) {
+  if (!tokens || !(tokens.input || tokens.output)) return null;
+  const cached=tokens.cached ? ', '+Math.round(tokens.cached/Math.max(1,tokens.input)*100)+'% of it cached' : '';
+  return {short:'↑'+tokenCount(tokens.input||0)+' ↓'+tokenCount(tokens.output||0),
+          long:tokenCount(tokens.input||0)+' sent'+cached+' · '+tokenCount(tokens.output||0)+' received'};
+}
 function horizonName(seconds) { return seconds>=86400 ? seconds/86400+'d' : seconds>=3600 ? seconds/3600+'h' : seconds/60+'m'; }
 // Trends come from the server's Prometheus; a server without one answers 404 and the panel keeps its live readings only.
 // Agent token totals ride the same once-a-minute refresh.
@@ -524,6 +531,8 @@ function card(row, grouped=false) {
   if (row.needs_you) {button.classList.add('asks');bottom.append(node('span','asks-label','Needs you'));}
   if (listeningLeft(row)) bottom.append(node('span','listening-label','Listening · '+duration(listeningLeft(row))));
   if (row.last_wake) {const wake=node('span','listening-label','Dashboard wake · '+relative(row.last_wake.at));wake.title=row.last_wake.activity;bottom.append(wake);}
+  const used=sessionTokens(row.tokens);
+  if (used) {const tag=node('span','session-tokens',used.short);tag.title='Tokens: '+used.long;bottom.append(tag);}
   bottom.append(node('span','session-id','#'+row.session.slice(0,8)));
   if (!grouped) button.append(top);
   button.classList.toggle('grouped-card',grouped);
@@ -1161,7 +1170,7 @@ function renderDetail(row) {
   if (listeningLeft(row)) statusBox.append(node('span','listening-label','Listening for input · '+duration(listeningLeft(row))+' left'));
   content.append(statusBox);
   const facts=node('dl','detail-facts');
-  for (const [label,value] of [['Host',row.machine],['Project',row.project],['Agent',row.agent],['Source',row.source],['Session',row.session],['Branch',row.branch],['Changes',changesShown(row.changes) ? changesText(row.changes,true) : null],['Updated',row.updated_at ? new Date(row.updated_at*1000).toLocaleString() : null]]) {
+  for (const [label,value] of [['Host',row.machine],['Project',row.project],['Agent',row.agent],['Source',row.source],['Session',row.session],['Branch',row.branch],['Tokens',sessionTokens(row.tokens)?.long],['Changes',changesShown(row.changes) ? changesText(row.changes,true) : null],['Updated',row.updated_at ? new Date(row.updated_at*1000).toLocaleString() : null]]) {
     if (value instanceof Node) { const dd=node('dd');dd.append(value);if(label==='Changes' && row.changes.shared)dd.append(' (shared folder)');facts.append(node('dt','',label),dd); }
     else if (value) facts.append(node('dt','',label),node('dd','',value));
   }

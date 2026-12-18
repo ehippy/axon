@@ -66,6 +66,9 @@ def fill(journal, scene):
         who = {'source': '%s-%s' % (agent, host), 'session': hashlib.sha256(title.encode()).hexdigest()[:24], 'version': 1}
         base = {'agent': agent, 'machine': host, 'machine_kind': KINDS[host], 'goal': title, 'watched': True,
                 **({'project': project, 'project_id': hashlib.sha256(project.encode()).hexdigest()} if project else {'topic': 'home folder'})}
+        if state != 'ended':  # running totals as the agent counts them: sent (mostly cached context), received
+            spent = 40000 * (n + 3) * len(said)
+            base['tokens'] = {'input': spent, 'cached': spent * 9 // 10, 'output': spent // 30}
         if title in CHANGES:
             added, removed, files, commits, uncommitted, languages = CHANGES[title]
             base['changes'] = {'added': added, 'removed': removed, 'files': files, 'commits': commits,
