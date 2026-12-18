@@ -342,13 +342,15 @@ function date(at) { return new Date(Number(at)*1000).toLocaleDateString([], {mon
 function key(row) { return row.source+'/'+row.session; }
 function agentClass(row) { return ['codex','claude','hermes','pi','opencode'].includes(row.agent) ? 'agent-'+row.agent : 'agent-other'; }
 function agentName(row) { return ({codex:'Codex',claude:'Claude',hermes:'Hermes',pi:'Pi',opencode:'OpenCode'})[row.agent] || row.agent || 'Agent'; }
-// Marks beside names: brand marks vendored in web/icons (see the notice there), a stand-in glyph for Hermes which has none.
-const AGENT_MARKS = {claude:'claude',codex:'openai',hermes:'send',pi:'pi',opencode:'opencode'};
+// Marks beside names, vendored in web/icons (see the notice there). Hermes keeps the caduceus it
+// prints beside its own name: its icon is a portrait, and portraits blur at the size of a name.
+const AGENT_MARKS = {claude:'claude',codex:'openai',pi:'pi',opencode:'opencode'};
+const AGENT_GLYPHS = {hermes:'\u2624'};
 // Decorative, so the name beside it stays the thing read out; an agent we do not know keeps the plain dot.
 function agentMark(row) {
-  const mark = AGENT_MARKS[row.agent];
-  if (!mark) return node('span','agent-dot');
-  const icon = node('span','agent-mark mark-'+mark);
+  const mark = AGENT_MARKS[row.agent], glyph = AGENT_GLYPHS[row.agent];
+  if (!mark && !glyph) return node('span','agent-dot');
+  const icon = mark ? node('span','agent-mark mark-'+mark) : node('span','agent-mark agent-glyph',glyph);
   icon.setAttribute('aria-hidden','true');
   return icon;
 }

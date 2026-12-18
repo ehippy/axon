@@ -102,8 +102,9 @@ class WebTests(unittest.TestCase):
 
     def test_ui_icons_are_packaged_svg_and_kind_reaches_sessions(self):
         # Host kinds, the chat control, and the agent marks the board puts beside names.
+        # Hermes needs no file: its mark is a character.
         for name in ('laptop','pc-display','hdd-rack','chat-dots',
-                     'claude','openai','send','pi','opencode'):
+                     'claude','openai','pi','opencode'):
             with urlopen(self.base+f'/ui/icons/{name}.svg') as response:
                 self.assertEqual(response.headers['Content-Type'],'image/svg+xml')
                 self.assertIn(b'<svg',response.read())
