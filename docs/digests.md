@@ -1,7 +1,7 @@
 # Digests
 
 A few bullets on what each project received in the last 24 hours, on what each agent did on each
-host, and two or three sentences on each session. They are there for other surfaces to read: a
+host, and one or two short sentences on each session. They are there for other surfaces to read: a
 mirror, a handset, a morning brief. The session sentences are what the dashboard's details open on.
 
 Off by default. Give the server an OpenAI-compatible endpoint:
@@ -33,8 +33,9 @@ variables `AXON_SUMMARY_URL`, `AXON_SUMMARY_MODEL` and `AXON_SUMMARY_KEY_FILE` d
 
 Most recently active first. `live` counts sessions working, waiting or blocked now. There are
 1 to 5 bullets; one that starts with `Needs you:` asks for a decision. `headline` can be empty.
-A session carries 2 to 3 `sentences` instead of bullets, and `state`, which reads
+A session carries 1 to 2 `sentences` instead of bullets, and `state`, which reads
 `waiting for an answer` when the owner owes one — the only state that asks anything of them.
+The dashboard shows the latest status when the summary is missing or its inputs have changed (`stale`).
 Names, counts and hidden projects are current on every read; the words are as of `written_at`.
 Like the other read routes, `/digests` needs no token, so anyone who can reach the server or
 the broker can read it.

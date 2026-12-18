@@ -163,3 +163,6 @@ body[data-view=today] .horizon-filter{display:none}
 .agent-glyph{width:auto;height:auto;background:none;-webkit-mask:none;mask:none;color:var(--agent,var(--muted));font-family:ui-symbols,"Apple Symbols","Segoe UI Symbol","Noto Sans Symbols 2",var(--mono);line-height:1}
 .agent-identity .agent-mark,.event-actor .agent-mark,.live-meta .agent-mark,.resource-heading .agent-mark{margin-right:6px}.event-actor .agent-mark{width:.9em;height:.9em}
 @media(max-width:650px){.session-card .agent-mark{width:.85em;height:.85em}}
+.detail-section.session-summary{margin:16px 0;padding:3px 0 3px 14px;border-left:2px solid var(--accent)}
+.session-summary h3{margin:0 0 5px;color:var(--accent)}
+.session-summary p{font-size:15px;line-height:1.5;margin:0}

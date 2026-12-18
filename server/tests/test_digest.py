@@ -104,6 +104,12 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(written['a']['sentences'], ['Read the parser.', 'Fixed it and the tests pass.'])
         self.assertEqual((written['a']['source'], written['a']['agent']), ('s', 'claude'))
         self.assertNotIn('text', written['a'])
+        self.assertFalse(written['a']['stale'])
+        self.event('a', step='Reopened after a regression')
+        self.now += 1
+        resumed = {row['session']: row for row in self.digests.view()['sessions']}
+        self.assertTrue(resumed['a']['stale'])
+        self.assertFalse(resumed['b']['stale'])
 
     def test_one_useless_answer_costs_one_scope_not_the_pass(self):
         self.answers = [json.dumps({'sentences': ['Fixed the parser.']})]  # no bullets: the project digest cannot use it
@@ -188,13 +194,15 @@ class DigestTests(unittest.TestCase):
                 digest.parse(bad)
 
     def test_sentences_are_bounded(self):
-        found = digest.parse_sentences('<think>{no}</think>' + json.dumps({'sentences': ['word ' * 100] * 6}))
+        found = digest.parse_sentences('<think>{no}</think>' + json.dumps({'sentences': [str(n) + ' word' * 100 for n in range(6)]}))
         self.assertEqual(len(found['sentences']), digest.SENTENCES)
         self.assertLessEqual(max(map(len, found['sentences'])), digest.SENTENCE + 1)
         self.assertTrue(all(s.endswith(('.', '…')) for s in found['sentences']))
         # A model that answers in the other shape about the same notes is not thrown away.
         self.assertEqual(digest.parse_sentences(says('Did a thing'))['sentences'], ['The gist.', 'Did a thing.'])
-        for bad in ('', 'no json', '{"sentences": "x"}', '{"sentences": []}'):
+        self.assertEqual(digest.parse_sentences(speaks('Fixed it.', 'fixed it', 'Ship now?', 'Extra'))['sentences'],
+                         ['Fixed it.', 'Ship now?'])
+        for bad in ('{"bullets": 3}', '{"bullets": "oops"}', '', 'no json', '{"sentences": "x"}', '{"sentences": []}'):
             with self.assertRaises(ValueError):
                 digest.parse_sentences(bad)
 

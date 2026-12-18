@@ -17,7 +17,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'server'), str(ROOT / 'packages/python/axon_protocol')]
-from axon_server.digest import Digests
+from axon_server.digest import Digests, material
 from axon_server.journal import Journal, handler
 
 MIN, HOUR = 60, 3600
@@ -178,9 +178,10 @@ class DemoDigests(Digests):
         rows += [('agent', '/'.join(key), headline, [headline]) for key, headline in AGENTS.items()]
         rows += [('session', '%s/%s' % (s['source'], s['session']), '', SENTENCES[s['goal']])
                  for s in journal.sessions() if s.get('goal') in SENTENCES]
+        scopes = material(journal, time.time())
         with journal.connect() as db:
             db.executemany('INSERT OR REPLACE INTO digests VALUES(?,?,?,?,?)',
-                           [(kind, key, time.time(), '',
+                           [(kind, key, time.time(), hashlib.sha256(scopes[kind, key]['text'].encode()).hexdigest() if kind == 'session' else '',
                              json.dumps({'sentences': b} if kind == 'session' else {'headline': h, 'bullets': b}))
                             for kind, key, h, b in rows])
 

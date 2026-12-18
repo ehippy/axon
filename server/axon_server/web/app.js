@@ -457,8 +457,8 @@ function openThere(row) {
 }
 function takesInput(row) { return INPUT_AGENTS.includes(row.agent) && (!row.watched || hostResumes(row) && !openThere(row)); }
 function digestFor(list, match) { return (state.digests?.[list]||[]).find(match); }
-// Two or three sentences on one session, written from its status lines once it settled. Absent until then.
-function sessionDigest(row) { return digestFor('sessions',d=>d.source===row.source&&d.session===row.session); }
+// A resumed session can have new work or a different question while its summary catches up.
+function sessionDigest(row) { return digestFor('sessions',d=>d.source===row.source&&d.session===row.session&&!d.stale&&d.sentences?.length); }
 function fold(id, label, className='', open=false) {
   const box=node('details','fold '+className);box.open=id in state.folds?state.folds[id]:open;
   box.addEventListener('toggle',()=>{state.folds[id]=box.open;});
@@ -1190,18 +1190,14 @@ function chatLog(row) {
   }
   return log;
 }
-// What a session did, in prose, above everything else. Written from its status lines and its own counts,
-// never from its conversation; without a model there is nothing here, and the lines stay open instead.
-function summarySection(row) {
-  const said=sessionDigest(row), box=node('section','detail-section');
-  box.append(node('h3','','What it has done'));
-  if (said?.sentences?.length) {
-    const text=node('p','',said.sentences.join(' '));
-    text.title='Written from this session\'s status lines and what it reported about its own output'+(said.written_at?', '+relative(said.written_at):'')+'. Axon does not read the conversation to write it.';
-    box.append(text);
-  } else box.append(node('p','summary-none',state.digests?.enabled
-    ? 'No sentences yet: Axon writes them once a session has had something to say and gone quiet.'
-    : 'No summaries on this server. Start it with --summary-url and --summary-model and Axon writes this from each session\'s status lines, never from its conversation.'));
+function summarySection(row, digest) {
+  const latest=row.needs_you ? row.step : row.blocker || row.outcome || row.step;
+  const text=digest?.sentences.join(' ') || latest;
+  if (!text || text===workTitle(row)) return null;
+  const box=node('section','detail-section session-summary');
+  const label=digest ? 'Summary' : row.needs_you ? 'Needs you' : row.blocker ? 'Blocked' : row.outcome ? 'Outcome' : 'Latest update';
+  box.append(node('h3','',label),node('p','',text));
+  if (digest) box.title='Summarized from reported activity, excluding conversation text.';
   return box;
 }
 // What a session has that a person can look at, stated before what it said and listed in one place.
@@ -1213,10 +1209,6 @@ function visualSection(row) {
   if (spoken) bits.push('its exchange');
   const box=node('section','detail-section');
   box.append(node('h3','','What there is to see'));
-  if (!bits.length) {
-    box.append(node('p','summary-none','Nothing to look at. Set AXON_MEDIA on a host to have it ferry what its agents see, or run it with AXON_SHARE_TEXT to keep the exchange.'));
-    return box;
-  }
   box.append(node('p','visual-count',bits.join(' · ')));
   // The exchange shows the pictures and links where they were produced, so the tiles only go where
   // there is no exchange to read; twice on screen is how a reader stops looking at either.
@@ -1251,7 +1243,10 @@ function lineSection(row, open) {
 function renderDetail(row) {
   const content=$('detail-content'), top=content.scrollTop, fromBottom=content.scrollHeight-top-content.clientHeight;content.replaceChildren();
   const title=node('h2','',workTitle(row));title.id='detail-title';content.append(title);
-  if (row.step) content.append(node('p','detail-step'+(row.needs_you?' asks':''),row.step));
+  const digest=sessionDigest(row), summary=summarySection(row,digest);
+  if (summary) content.append(summary);
+  if (digest && row.needs_you && row.step && row.step!==workTitle(row) && !summary?.textContent.includes(row.step))
+    content.append(node('p','detail-step asks',row.step));
   const statusBox=node('div','detail-status');statusBox.append(status(row.effective_state || 'lost_contact'));
   if (listeningLeft(row)) statusBox.append(node('span','listening-label','Listening for input · '+duration(listeningLeft(row))+' left'));
   content.append(statusBox);
@@ -1284,21 +1279,23 @@ function renderDetail(row) {
     const index=row.parent.indexOf('/'), parent=node('button','text-button','Open parent session ↗');
     parent.addEventListener('click',()=>openSession({source:row.parent.slice(0,index),session:row.parent.slice(index+1)}));content.append(parent);
   }
-  content.append(summarySection(row),visualSection(row));
-  for (const [label,value] of [['Blocker',row.blocker],['Outcome',row.outcome],['Previous outcome (superseded)',row.previous_outcome]]) if (value) content.append(detailSection(label,value));
+  if (state.detailMedia.length || row.evidence?.length || state.detailTranscript.length) content.append(visualSection(row));
+  for (const [label,value] of [['Blocker',row.blocker],['Outcome',row.outcome],['Previous outcome (superseded)',row.previous_outcome]]) if (value && value!==workTitle(row) && value!==summary?.querySelector('p').textContent) content.append(detailSection(label,value));
   const rawLabel=node('label','check-label'),raw=node('input');raw.type='checkbox';raw.checked=$('raw-events').checked;
   rawLabel.append(raw,document.createTextNode('Include lifecycle details'));content.append(rawLabel);
   raw.addEventListener('change',()=>{$('raw-events').checked=raw.checked;state.detailEvents=[];state.detailRendered=null;loadDetail(false);});
   // With the exchange itself shared, the status lines belong between the messages; without it they would
   // be the whole view, so they fold away behind the sentences written from them.
-  content.append(state.detailTranscript.length ? chatLog(row) : lineSection(row,!sessionDigest(row)));
+  content.append(state.detailTranscript.length ? chatLog(row) : lineSection(row,!digest));
   // Follow the conversation from the bottom, but leave a reader who scrolled up where they are.
-  if (state.detailScroll==='older') content.scrollTop=content.scrollHeight-content.clientHeight-fromBottom;
-  else if (state.detailScroll==='bottom' || fromBottom<80) content.scrollTop=content.scrollHeight;
+  if (state.detailScroll==='top') content.scrollTop=0;
+  else if (state.detailScroll==='older') content.scrollTop=content.scrollHeight-content.clientHeight-fromBottom;
+  else if (state.detailScroll==='bottom' || (top>0 && fromBottom<80)) content.scrollTop=content.scrollHeight;
   else content.scrollTop=top;
 }
 function growComposer() { const text=$('message-text');text.style.height='auto';if (text.scrollHeight) text.style.height=text.scrollHeight+2+'px'; }
 async function openSession(row) {
+  state.detailScroll='top';
   state.selected={source:row.source,session:row.session};state.detailEvents=[];state.detailBefore=null;state.detailMore=false;state.detailRendered='';state.detailMessages=[];state.detailTranscript=[];state.detailMedia=[];
   $('message-text').value=restoredDraft && key(restoredDraft)===key(row) ? restoredDraft.text : '';restoredDraft=null;$('message-status').textContent='';$('session-input').hidden=true;
   $('detail-content').replaceChildren(node('h2','','Loading session…'));
@@ -1321,7 +1318,7 @@ async function loadDetail(older) {
     state.detailBefore=events.next_before;state.detailMore=events.events.length===100;state.detailMessages=inbox?.messages || [];state.detailTranscript=said?.messages || [];state.detailMedia=shown?.media || [];
     if (older) state.detailScroll='older';
     const row=sessions.sessions[0] || {...selected,goal:'Session not in current projection',effective_state:'lost_contact'};
-    const snapshot=JSON.stringify({row,events:state.detailEvents,messages:state.detailMessages,said:state.detailTranscript,media:state.detailMedia,raw:$('raw-events').checked});
+    const snapshot=JSON.stringify({row,digest:sessionDigest(row),events:state.detailEvents,messages:state.detailMessages,said:state.detailTranscript,media:state.detailMedia,raw:$('raw-events').checked});
     renderInput(row,inbox);growComposer(); // first, so the composer's height is settled before the log scrolls
     if (snapshot!==state.detailRendered) { state.detailRendered=snapshot;renderDetail(row); }
     state.detailScroll='';
