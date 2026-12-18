@@ -10,6 +10,7 @@ from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import urlencode
+from xml.etree import ElementTree
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,6 +100,16 @@ class WebTests(unittest.TestCase):
             text=response.read().decode()
             self.assertIn('/ui/app.js',text)
             self.assertNotIn('https://',text)
+
+    def test_favicon_uses_header_mark(self):
+        def mark(path):
+            with urlopen(self.base + path) as response:
+                return ElementTree.fromstring(response.read()).find('{*}g')
+
+        logo = mark('/ui/logo.svg')
+        self.assertIsNotNone(logo)
+        self.assertEqual(ElementTree.tostring(mark('/ui/favicon.svg?v=2')),
+                         ElementTree.tostring(logo))
 
     def test_ui_icons_are_packaged_svg_and_kind_reaches_sessions(self):
         # Host kinds, the chat control, and the agent marks the board puts beside names.
