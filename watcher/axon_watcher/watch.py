@@ -17,7 +17,7 @@ import sys
 import time
 
 from axon_reporter import report, tokens, transcript
-from . import databases, media, reply, sources, summary, update
+from . import changes, databases, media, reply, sources, summary, update
 
 STALE = 900          # a line older than the default lease is history, not activity
 HEARTBEAT = 30       # tool activity: at most one heartbeat per session this often
@@ -28,6 +28,7 @@ RECENT = 86400       # sessions quiet for longer than this are no longer checked
 SUMMARY_FIRST = 20   # a new turn is summarized once it has run this long, or when it ends
 SUMMARY_EVERY = 120  # and again this often while it goes on
 SUMMARY_RETRY = 60   # after a failed request, leave the endpoint alone this long
+SHARED_WITHIN = 1800 # another session active in the same checkout this recently shares its changes
 PLUGIN_MARK = '/.local/share/axon/plugins/'
 
 
@@ -107,6 +108,7 @@ class Watcher:
         self.app_titles = sources.AppTitles()
         self.stamps, self.complaints = {}, {}
         self.summarizer = summarizer or summary.Summarizer.configured()
+        self.count_changes = changes.enabled()
         self.summarizing, self.summary_pause = set(), 0.0
         self.ferry = ferry if ferry is not None else media.Ferry.configured(log, clock=clock)
         self.found = []  # media the file being read holds, for the ferry
@@ -188,7 +190,14 @@ class Watcher:
                 if now - self.beats.get((agent, session), 0) < HEARTBEAT:
                     continue
                 self.beats[(agent, session)] = now
+            if self.count_changes and state.get('cwd') and 'git' not in state:
+                try:  # counting starts when a session is first seen, not at its first turn's end
+                    state['git'] = changes.baseline(state['cwd'], at) or {'root': None}
+                except Exception:
+                    state['git'] = {'root': None}
             patch = self.placed(state, patch)
+            if kind == 'waiting' and (counted := self.changed(state, now)):
+                patch['changes'] = counted
             if kind in ('waiting', 'heartbeat'):
                 try:
                     counts = (tokens.session_tokens(agent, session, str(path)) if agent in ('claude', 'codex')
@@ -416,6 +425,25 @@ class Watcher:
                 and (job['waiting'] or not named):
             state['made_title'] = title
             self.send(job['agent'], state, 'progress', {'goal': title}, state.get('reported_at'))
+
+    def changed(self, state, now):
+        """What the session changed in its checkout since first seen there, or None (see changes.py)."""
+        if not self.count_changes or not state.get('cwd'):
+            return None
+        try:
+            base, top = state.get('git') or {}, changes.root(state['cwd'])
+            if top != base.get('root'):  # first sight here, or it moved to another checkout: count from now
+                state['git'] = changes.baseline(state['cwd'], now) or {'root': None}
+                return None
+            if not top:
+                return None
+            shared = any(r['state'] is not state and (r['state'].get('git') or {}).get('root') == base['root']
+                         and not r['state'].get('closed') and now - r['state'].get('seen_at', 0) < SHARED_WITHIN
+                         for r in self.files.values())
+            return changes.measure(base, shared)
+        except Exception as error:  # counting is extra: it must never cost a report
+            log('changes not counted:', error)
+            return None
 
     @staticmethod
     def placed(state, patch):

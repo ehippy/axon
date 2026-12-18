@@ -49,6 +49,12 @@ PROJECTS = {
                  'A week of sensor readings is in one table']),
     'paperboat': ('Printing guide finished', ['The printing guide has six folding diagrams', 'The packing list template and its preview are updated']),
 }
+# What each session changed in its checkout, by title.
+CHANGES = {'Add offline sync to the field app': (612, 148, 14, 3, 2, {'TypeScript': 540, 'SQL': 132, 'Markdown': 88}),
+           'Speed up the species search': (46, 12, 3, 1, 0, {'Python': 40, 'SQL': 18}),
+           'Dim the porch lights at sunset': (88, 31, 4, 0, 4, {'Python': 104, 'YAML': 15}),
+           'Fix the flickering hallway sensor': (23, 9, 2, 1, 0, {'C++': 32}),
+           'Write the printing guide': (410, 6, 8, 2, 0, {'Markdown': 380, 'SVG': 36})}
 AGENTS = {('studio', 'claude'): 'Offline sync for tidepool, and a sensor fix for lantern', ('laptop', 'codex'): 'Faster species search in tidepool',
           ('laptop', 'pi'): 'Sunset dimming for lantern', ('rack', 'hermes'): 'Testing that last night\'s backup can be restored',
           ('rack', 'opencode'): 'Wrote the paperboat printing guide', ('rack', 'pi'): 'Collected sensor readings for lantern'}
@@ -60,6 +66,10 @@ def fill(journal, scene):
         who = {'source': '%s-%s' % (agent, host), 'session': hashlib.sha256(title.encode()).hexdigest()[:24], 'version': 1}
         base = {'agent': agent, 'machine': host, 'machine_kind': KINDS[host], 'goal': title, 'watched': True,
                 **({'project': project, 'project_id': hashlib.sha256(project.encode()).hexdigest()} if project else {'topic': 'home folder'})}
+        if title in CHANGES:
+            added, removed, files, commits, uncommitted, languages = CHANGES[title]
+            base['changes'] = {'added': added, 'removed': removed, 'files': files, 'commits': commits,
+                               'uncommitted': uncommitted, 'languages': languages}
 
         def tell(kind, ago, **data):
             tell.count += 1

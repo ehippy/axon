@@ -58,6 +58,24 @@ again. Titles the app made are kept, and `AXON_WATCH_TITLES=app` or `0` also tur
 A slow or failing model never delays a report: requests run one at a time in the background, a
 failure is logged once, and the next try comes a minute later.
 
+## Git changes
+
+On by default. At the end of each turn, a session's card shows what it changed in its git checkout since
+the watcher first saw it: lines added and removed, files, commits and the main languages, as in
+`+412 −87 · 9 files · 2 commits · Python, JavaScript`. Its details list every language.
+
+- **Commits** are the ones made in that checkout, read from its own record of HEAD (the reflog). Pulled
+  or merged work is left out, and a session's commits still count after its branch is merged and deleted.
+- **Uncommitted** work counts too: staged, unstaged and new files.
+- Lockfiles, vendored folders, minified files and anything `.gitattributes` marks `linguist-generated`
+  or `linguist-vendored` are left out of the lines.
+- Two sessions in one checkout share its changes, so both are marked **shared folder**. Give each agent
+  its own worktree to tell their work apart. Your own edits in that checkout count as well.
+- Git runs without optional locks, so counting never makes an agent's own commit fail.
+
+**What leaves the host.** Numbers and language names only: never a path, file name or commit.
+`AXON_WATCH_CHANGES=0` turns it off.
+
 ## Media
 
 Off by default. With media on, the dashboard shows what sessions show you: files Claude Code hands

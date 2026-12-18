@@ -31,7 +31,11 @@ before reporters. Optional `listening_until` is a Unix time until which an idle
 session accepts dashboard input (`0` when it stops listening). Optional `needs_you` says whether
 a waiting session asked its owner something (`true`) or merely finished its turn (`false`); a new
 turn clears it. Optional `watched` marks a session reported from outside its agent, which cannot
-take dashboard input. Field limits and exact validation live in the dependency-free
+take dashboard input. Optional `changes` is what the session changed in its git checkout since it
+was first seen: integer `added` and `removed` lines, `files`, `commits` made in that checkout and
+`uncommitted` files, `languages` mapping up to 8 language names to lines changed, and `shared: true`
+when another session works in the same checkout, so the counts include its work. It never carries a
+path or file name. Field limits and exact validation live in the dependency-free
 [Python contract](../packages/python/axon_protocol/axon_protocol/__init__.py).
 
 States are working, waiting, blocked, finished, stopped, interrupted. Duplicate

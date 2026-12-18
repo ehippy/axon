@@ -13,7 +13,7 @@ TERMINAL = {'finished', 'stopped', 'interrupted'}
 MACHINE_KINDS = {'laptop', 'desktop', 'server'}
 # Data keys this version understands; FIELDS are the free-text ones among them.
 DATA_FIELDS = set(FIELDS) | {'state', 'evidence', 'lease_seconds', 'machine_kind', 'listening_until', 'user_turn', 'tokens',
-                             'liveness', 'liveness_at', 'approval_gate', 'needs_you', 'watched'}
+                             'liveness', 'liveness_at', 'approval_gate', 'needs_you', 'watched', 'changes'}
 LIVENESS = {'alive', 'exited'}
 # Who resolves a raised permission prompt: 'human' means a person must answer before the
 # session continues; 'auto' means the agent's own approver does and nobody is needed.
@@ -22,6 +22,9 @@ APPROVAL_GATES = {'human', 'auto'}
 # small budget and ignored, so hosts can update before the server without losing events.
 EXTRA_KEY = re.compile(r'[a-z][a-z0-9_]{0,39}')
 EXTRA_LIMIT = 2048
+# What a session changed in its git checkout: counts and language names only, never a path.
+CHANGE_COUNTS = ('added', 'removed', 'files', 'commits', 'uncommitted')
+LANGUAGE = re.compile(r'[A-Za-z0-9#+ -]{1,40}')  # no dots or slashes: a name, never a path
 
 
 def extras_ok(extra):
@@ -32,6 +35,19 @@ def extras_ok(extra):
         return len(json.dumps(extra, allow_nan=False)) <= EXTRA_LIMIT
     except (TypeError, ValueError):
         return False
+
+
+def changes_ok(changes):
+    if not isinstance(changes, dict) or not set(CHANGE_COUNTS) <= set(changes) <= {*CHANGE_COUNTS, 'languages', 'shared'}:
+        return False
+    if any(type(changes[k]) is not int or not 0 <= changes[k] < 10**9 for k in CHANGE_COUNTS):
+        return False
+    if 'shared' in changes and type(changes['shared']) is not bool:
+        return False
+    languages = changes.get('languages', {})
+    return (isinstance(languages, dict) and len(languages) <= 8
+            and all(isinstance(k, str) and LANGUAGE.fullmatch(k) and type(n) is int and 0 <= n < 10**9
+                    for k, n in languages.items()))
 
 
 def known_data(patch):
@@ -70,6 +86,8 @@ def validate(v):
                               or any(type(n) is not int or not 0 <= n < 10**13 for n in tokens.values())
                               or tokens['cached'] > tokens['input']):
         raise ValueError('invalid tokens')
+    if 'changes' in patch and not changes_ok(patch['changes']):
+        raise ValueError('invalid changes')
     for key in ('user_turn', 'needs_you', 'watched'):
         if key in patch and type(patch[key]) is not bool:
             raise ValueError('invalid ' + key)

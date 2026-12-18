@@ -489,6 +489,27 @@ function mediaView(container) {
     grid.append(mediaTile(item,row));
   }
 }
+// What a session changed in its git checkout. Additions and deletions stay apart: lines are not progress.
+function changesShown(changes) {
+  return !!changes && (changes.added || changes.removed || changes.files || changes.commits || changes.uncommitted);
+}
+function changesText(changes, full=false) {
+  const out=node('span','churn'), parts=[count(changes.files||0,'file')];
+  out.append(node('span','churn-added','+'+tokenCount(changes.added||0)),' ',node('span','churn-removed','−'+tokenCount(changes.removed||0)));
+  if (changes.commits) parts.push(count(changes.commits,'commit'));
+  if (changes.uncommitted) parts.push(changes.uncommitted+' uncommitted');
+  const languages=Object.entries(changes.languages||{});
+  if (languages.length) parts.push(full ? languages.map(([name,n])=>name+' '+tokenCount(n)).join(', ') : languages.slice(0,2).map(([name])=>name).join(', '));
+  out.append(' · '+parts.join(' · '));
+  return out;
+}
+function changesLine(changes) {
+  if (!changesShown(changes)) return null;
+  const line=node('p','card-changes'+(changes.shared?' shared':''));line.append(changesText(changes));
+  line.title=(changes.shared ? 'Changes in a folder another session also works in, so they include its work. ' : 'Changed in its git checkout since Axon first saw this session. ')
+    +'Lockfiles, vendored and generated files are left out.';
+  return line;
+}
 function card(row, grouped=false) {
   const button = node('button','session-card '+agentClass(row)); button.type='button'; button.dataset.sessionKey=key(row);
   const top=node('div','card-top'), identity=node('h2','agent-identity');
@@ -508,6 +529,7 @@ function card(row, grouped=false) {
   button.classList.toggle('grouped-card',grouped);
   button.setAttribute('aria-label',agentName(row)+' on '+hostName(row)+': '+(row.project || 'Unassigned project')+' — '+(workTitle(row))+' — '+LABEL[label]+' — '+row.session.slice(0,8));
   button.append(project,node('h3','work-title',workTitle(row)),node('p','card-step',detail || 'No further update reported.'));
+  const changed=changesLine(row.changes);if(changed)button.append(changed);
   if (row.media) button.append(cardMedia(row.media));
   button.append(bottom);
   button.addEventListener('click',()=>openSession(row));
@@ -1139,8 +1161,9 @@ function renderDetail(row) {
   if (listeningLeft(row)) statusBox.append(node('span','listening-label','Listening for input · '+duration(listeningLeft(row))+' left'));
   content.append(statusBox);
   const facts=node('dl','detail-facts');
-  for (const [label,value] of [['Host',row.machine],['Project',row.project],['Agent',row.agent],['Source',row.source],['Session',row.session],['Branch',row.branch],['Updated',row.updated_at ? new Date(row.updated_at*1000).toLocaleString() : null]]) {
-    if (value) facts.append(node('dt','',label),node('dd','',value));
+  for (const [label,value] of [['Host',row.machine],['Project',row.project],['Agent',row.agent],['Source',row.source],['Session',row.session],['Branch',row.branch],['Changes',changesShown(row.changes) ? changesText(row.changes,true) : null],['Updated',row.updated_at ? new Date(row.updated_at*1000).toLocaleString() : null]]) {
+    if (value instanceof Node) { const dd=node('dd');dd.append(value);if(label==='Changes' && row.changes.shared)dd.append(' (shared folder)');facts.append(node('dt','',label),dd); }
+    else if (value) facts.append(node('dt','',label),node('dd','',value));
   }
   content.append(facts);
   if (row.watched && !takesInput(row) && ACTIVE.concat('lost_contact').includes(row.effective_state)) content.append(node('p','project-meta','Reply in '+agentName(row)+' on '+hostName(row)+'.'));
