@@ -110,6 +110,10 @@ JOB_LIST_LIMIT = 100
 START_LIMIT = 64
 
 
+# Icons the dashboard masks names with: host kinds and the chat control, then agent marks keyed by AGENT_MARKS in app.js.
+UI_ICONS = ('laptop', 'pc-display', 'hdd-rack', 'chat-dots',
+            'claude', 'openai', 'send', 'pi', 'opencode')
+
 WEB_ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
                           '/ui/app.css': ('app.css', 'text/css; charset=utf-8'),
                           '/ui/app.js': ('app.js', 'text/javascript; charset=utf-8'),
@@ -117,7 +121,7 @@ WEB_ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
                           '/ui/favicon.svg': ('favicon.svg', 'image/svg+xml'),
                           '/ui/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
                           **{f'/ui/icons/{name}.svg': (f'icons/{name}.svg', 'image/svg+xml')
-                             for name in ('laptop', 'pc-display', 'hdd-rack', 'chat-dots')}}
+                             for name in UI_ICONS}}
 
 
 def server_revision():
