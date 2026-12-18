@@ -457,8 +457,10 @@ function openThere(row) {
 }
 function takesInput(row) { return INPUT_AGENTS.includes(row.agent) && (!row.watched || hostResumes(row) && !openThere(row)); }
 function digestFor(list, match) { return (state.digests?.[list]||[]).find(match); }
-function fold(id, label, className='') {
-  const box=node('details','fold '+className);box.open=!!state.folds[id];
+// Two or three sentences on one session, written from its status lines once it settled. Absent until then.
+function sessionDigest(row) { return digestFor('sessions',d=>d.source===row.source&&d.session===row.session); }
+function fold(id, label, className='', open=false) {
+  const box=node('details','fold '+className);box.open=id in state.folds?state.folds[id]:open;
   box.addEventListener('toggle',()=>{state.folds[id]=box.open;});
   box.append(node('summary','',label));return box;
 }
@@ -1157,6 +1159,11 @@ function chatMessage(message, first) {
   item.append(bubble,node('span','chat-meta',clock(message.at)+' · '+(message.wake_warning ? 'Queued in Codex · automatic wake failed' : message.delivered_at ? 'Accepted by agent '+clock(message.delivered_at) : 'Queued')));
   return item;
 }
+// The words a status event added, as opposed to the session's name or a lease tick that carries none.
+function statusWords(event) {
+  const data=event.data||{};
+  return data.outcome ? 'Outcome: '+data.outcome : data.blocker ? 'Blocked: '+data.blocker : data.step||'';
+}
 function chatLog(row) {
   const log=node('section','chat-log');log.setAttribute('aria-label','Session conversation');
   if (state.detailMore) {const button=node('button','load-more','Load earlier activity');button.addEventListener('click',()=>loadDetail(true));log.append(button);}
@@ -1167,14 +1174,79 @@ function chatLog(row) {
     ...state.detailTranscript.filter(entry=>entry.at>=oldest).map(entry=>({at:entry.at,said:entry})),
     ...state.detailMedia.filter(item=>item.at>=oldest).map(item=>({at:item.at,media:item}))].sort((a,b)=>a.at-b.at);
   if (!items.length) log.append(node('p','chat-empty','No retained activity for this session yet.'));
-  let day='', sender='';
+  let day='', sender='', line='';
   for (const item of items) {
-    if (date(item.at)!==day) {day=date(item.at);sender='';log.append(node('div','chat-day',day));}
-    if (item.event && spoken) {log.append(chatStatus(item.event));continue;}
+    if (date(item.at)!==day) {day=date(item.at);sender='';line='';log.append(node('div','chat-day',day));}
+    if (item.event && spoken) {
+      // Status lines belong between the messages, but a line repeated, or one that only says the session
+      // is still running, is the noise that buries the exchange. The first of a pair carries the dot colour.
+      const said=statusWords(item.event);
+      if (said) { if (said===line) continue; line=said; }
+      else if (item.event.kind==='heartbeat') continue;
+      log.append(chatStatus(item.event));continue;
+    }
     const who=item.message || item.said?.role==='user' ? 'you' : 'agent';
     log.append(item.message ? chatMessage(item.message,sender!==who) : item.said ? chatSaid(item.said,row,sender!==who) : item.media ? chatMedia(item.media,row,sender!==who) : chatEvent(item.event,row,sender!==who));sender=who;
   }
   return log;
+}
+// What a session did, in prose, above everything else. Written from its status lines and its own counts,
+// never from its conversation; without a model there is nothing here, and the lines stay open instead.
+function summarySection(row) {
+  const said=sessionDigest(row), box=node('section','detail-section');
+  box.append(node('h3','','What it has done'));
+  if (said?.sentences?.length) {
+    const text=node('p','',said.sentences.join(' '));
+    text.title='Written from this session\'s status lines and what it reported about its own output'+(said.written_at?', '+relative(said.written_at):'')+'. Axon does not read the conversation to write it.';
+    box.append(text);
+  } else box.append(node('p','summary-none',state.digests?.enabled
+    ? 'No sentences yet: Axon writes them once a session has had something to say and gone quiet.'
+    : 'No summaries on this server. Start it with --summary-url and --summary-model and Axon writes this from each session\'s status lines, never from its conversation.'));
+  return box;
+}
+// What a session has that a person can look at, stated before what it said and listed in one place.
+function visualSection(row) {
+  const shots=state.detailMedia, links=row.evidence||[], spoken=state.detailTranscript.length;
+  const bits=[];
+  if (shots.length) bits.push(count(shots.length,'picture','pictures'));
+  if (links.length) bits.push(count(links.length,'link'));
+  if (spoken) bits.push('its exchange');
+  const box=node('section','detail-section');
+  box.append(node('h3','','What there is to see'));
+  if (!bits.length) {
+    box.append(node('p','summary-none','Nothing to look at. Set AXON_MEDIA on a host to have it ferry what its agents see, or run it with AXON_SHARE_TEXT to keep the exchange.'));
+    return box;
+  }
+  box.append(node('p','visual-count',bits.join(' · ')));
+  // The exchange shows the pictures and links where they were produced, so the tiles only go where
+  // there is no exchange to read; twice on screen is how a reader stops looking at either.
+  if (spoken) return box;
+  if (shots.length) { const grid=node('div','visual-grid');shots.forEach(item=>grid.append(visualTile(item)));box.append(grid); }
+  if (links.length) box.append(evidence(links));
+  return box;
+}
+function visualTile(item) {
+  const figure=node('figure','visual-tile');figure.append(mediaLink(item,'visual-open'));
+  const caption=node('figcaption','visual-caption');
+  caption.append(node('span','',mediaLabel(item)),ago(item.at,'visual-time'));
+  figure.append(caption);return figure;
+}
+// The running commentary itself, which is what the sentences above are written out of. Kept, but quiet:
+// a line that repeats the one before it, or the title, says nothing new.
+function lineSection(row, open) {
+  const title=workTitle(row); let last='';
+  const list=node('ol','line-list'), shown=[];
+  for (const event of state.detailEvents) {
+    const text=statusWords(event);
+    if (!text || text===last || text===title) continue;
+    last=text;
+    const li=node('li');li.append(node('span','',text),ago(event.at,'line-time'));shown.push(li);
+  }
+  shown.forEach(li=>list.append(li));
+  const box=fold('detail-lines','Every status line'+(shown.length?' ('+shown.length+')':''),'',open);
+  if (state.detailMore) { const older=node('button','load-more','Load earlier activity');older.addEventListener('click',()=>loadDetail(true));box.append(older); }
+  if (!shown.length) box.append(node('p','chat-empty','It never said what it was doing.')); else box.append(list);
+  return box;
 }
 function renderDetail(row) {
   const content=$('detail-content'), top=content.scrollTop, fromBottom=content.scrollHeight-top-content.clientHeight;content.replaceChildren();
@@ -1212,12 +1284,14 @@ function renderDetail(row) {
     const index=row.parent.indexOf('/'), parent=node('button','text-button','Open parent session ↗');
     parent.addEventListener('click',()=>openSession({source:row.parent.slice(0,index),session:row.parent.slice(index+1)}));content.append(parent);
   }
+  content.append(summarySection(row),visualSection(row));
   for (const [label,value] of [['Blocker',row.blocker],['Outcome',row.outcome],['Previous outcome (superseded)',row.previous_outcome]]) if (value) content.append(detailSection(label,value));
-  if (row.evidence?.length) { const section=node('section','detail-section');section.append(node('h3','','EVIDENCE'),evidence(row.evidence));content.append(section); }
   const rawLabel=node('label','check-label'),raw=node('input');raw.type='checkbox';raw.checked=$('raw-events').checked;
   rawLabel.append(raw,document.createTextNode('Include lifecycle details'));content.append(rawLabel);
   raw.addEventListener('change',()=>{$('raw-events').checked=raw.checked;state.detailEvents=[];state.detailRendered=null;loadDetail(false);});
-  content.append(chatLog(row));
+  // With the exchange itself shared, the status lines belong between the messages; without it they would
+  // be the whole view, so they fold away behind the sentences written from them.
+  content.append(state.detailTranscript.length ? chatLog(row) : lineSection(row,!sessionDigest(row)));
   // Follow the conversation from the bottom, but leave a reader who scrolled up where they are.
   if (state.detailScroll==='older') content.scrollTop=content.scrollHeight-content.clientHeight-fromBottom;
   else if (state.detailScroll==='bottom' || fromBottom<80) content.scrollTop=content.scrollHeight;

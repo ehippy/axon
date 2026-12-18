@@ -22,6 +22,10 @@ def says(*bullets, headline='The gist.'):
     return 'Here:\n' + json.dumps({'headline': headline, 'bullets': bullets})
 
 
+def speaks(*sentences):
+    return 'Here:\n' + json.dumps({'sentences': sentences})
+
+
 class DigestTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -82,6 +86,51 @@ class DigestTests(unittest.TestCase):
         self.assertEqual({(a['machine'], a['agent']) for a in view['agents']}, {('forge', 'claude'), ('forge', 'hermes')})
         self.assertNotIn('text', project)
 
+    def test_a_quiet_session_is_summarised_in_sentences_of_its_own(self):
+        self.answers = [speaks('Read the parser.', 'Fixed it and the tests pass.')]
+        self.work()
+        self.now += digest.QUIET + 1
+        self.digests.refresh()
+        asked = [body for body in self.requests if 'sentences' in body['messages'][0]['content']]
+        self.assertEqual(len(asked), 2)  # one request per session
+        self.assertNotIn('About:', asked[0]['messages'][0]['content'])
+        notes = next(body['messages'][1]['content'] for body in asked if 'Fix the parser' in body['messages'][1]['content'])
+        self.assertIn('- Parser fixed, tests pass', notes)
+        self.now += 1
+        base = self.serve(ThreadingHTTPServer, handler(self.journal, digests=self.digests))
+        with urlopen(base + '/digests') as response:
+            view = json.load(response)
+        written = {row['session']: row for row in view['sessions']}
+        self.assertEqual(written['a']['sentences'], ['Read the parser.', 'Fixed it and the tests pass.'])
+        self.assertEqual((written['a']['source'], written['a']['agent']), ('s', 'claude'))
+        self.assertNotIn('text', written['a'])
+
+    def test_one_useless_answer_costs_one_scope_not_the_pass(self):
+        self.answers = [json.dumps({'sentences': ['Fixed the parser.']})]  # no bullets: the project digest cannot use it
+        self.work()
+        self.now += digest.QUIET + 1
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(self.digests.refresh(), 2)  # both sessions still got their sentences
+        self.assertEqual(self.digests.view()['projects'], [])
+
+    def test_a_session_still_talking_waits_for_its_sentences(self):
+        self.work()
+        self.now += 1  # the last line is the newest thing there is
+        self.digests.refresh()
+        self.assertEqual([key for key in self.digests.stored() if key[0] == 'session'], [])
+
+    def test_a_pass_only_sums_so_many_sessions(self):
+        for n in range(digest.PER_PASS + 3):
+            self.event('s%d' % n, 'start', project='axon', project_id=P1, goal='Task %d' % n)
+        self.now += digest.QUIET + 1
+        self.assertEqual(self.digests.refresh(), digest.PER_PASS + 2)  # the project and agent go too, in one shape
+        self.assertEqual(self.digests.refresh(), 3)                    # the rest catch up next pass
+
+    def test_what_a_session_left_behind_is_part_of_its_notes(self):
+        self.assertEqual(digest.shown({'changes': {'files': 1, 'added': 20, 'removed': 4, 'commits': 1, 'uncommitted': 2}}, 3),
+                         '1 file touched (+20 −4), 1 commit, 2 files left uncommitted, 3 pictures shared')
+        self.assertEqual(digest.shown({}, None), '')
+
     def test_rewritten_only_when_changed_and_not_too_often(self):
         self.work()
         self.digests.refresh()
@@ -92,7 +141,8 @@ class DigestTests(unittest.TestCase):
         self.event('a', 'heartbeat', step='And the printer')
         self.assertEqual(self.digests.refresh(), 0)
         self.now += digest.EVERY
-        self.assertEqual(self.digests.refresh(), 2)
+        # The project and its agent again, and now the other session, which has been quiet long enough.
+        self.assertEqual(self.digests.refresh(), 3)
 
     def test_hidden_and_quiet_projects_drop_out(self):
         self.work()
@@ -126,7 +176,8 @@ class DigestTests(unittest.TestCase):
         self.work()
         off = digest.Digests(self.journal)
         self.assertEqual(off.refresh(), 0)
-        self.assertEqual(off.view(), {'version': 1, 'enabled': False, 'period_seconds': digest.PERIOD, 'projects': [], 'agents': []})
+        self.assertEqual(off.view(), {'version': 1, 'enabled': False, 'period_seconds': digest.PERIOD,
+                                      'projects': [], 'agents': [], 'sessions': []})
 
     def test_answers_are_bounded(self):
         found = digest.parse('<think>{no}</think>' + says(*['- word ' * 100] * 9, 7, headline=None))
@@ -135,6 +186,17 @@ class DigestTests(unittest.TestCase):
         for bad in ('', 'no json', '{"bullets": "x"}', '{"bullets": []}'):
             with self.assertRaises(ValueError):
                 digest.parse(bad)
+
+    def test_sentences_are_bounded(self):
+        found = digest.parse_sentences('<think>{no}</think>' + json.dumps({'sentences': ['word ' * 100] * 6}))
+        self.assertEqual(len(found['sentences']), digest.SENTENCES)
+        self.assertLessEqual(max(map(len, found['sentences'])), digest.SENTENCE + 1)
+        self.assertTrue(all(s.endswith(('.', '…')) for s in found['sentences']))
+        # A model that answers in the other shape about the same notes is not thrown away.
+        self.assertEqual(digest.parse_sentences(says('Did a thing'))['sentences'], ['The gist.', 'Did a thing.'])
+        for bad in ('', 'no json', '{"sentences": "x"}', '{"sentences": []}'):
+            with self.assertRaises(ValueError):
+                digest.parse_sentences(bad)
 
     def test_material_is_bounded_and_keeps_the_newest(self):
         for n in range(60):
