@@ -71,7 +71,9 @@ function renderResources(values=[]) {
   for(const row of view){
     const panel=node('article','resource-panel agent-'+row.provider+(row.stale?' stale':'')+(row.unavailable?' unavailable':''));
     const header=node('div','resource-heading');
-    header.append(node('h2','',agentName({agent:row.provider})+(row.account==='primary'?'':' · '+row.account)),node('span','resource-age',!row.updated?'Waiting for data':(row.stale?'Stale · ':'Updated ')+row.updated));
+    const panelName=node('h2','',agentName({agent:row.provider})+(row.account==='primary'?'':' · '+row.account));
+    panelName.prepend(agentMark({agent:row.provider}));
+    header.append(panelName,node('span','resource-age',!row.updated?'Waiting for data':(row.stale?'Stale · ':'Updated ')+row.updated));
     panel.append(header);
     const windows=node('div','resource-windows');
     for(const window of row.windows){
@@ -340,6 +342,16 @@ function date(at) { return new Date(Number(at)*1000).toLocaleDateString([], {mon
 function key(row) { return row.source+'/'+row.session; }
 function agentClass(row) { return ['codex','claude','hermes','pi','opencode'].includes(row.agent) ? 'agent-'+row.agent : 'agent-other'; }
 function agentName(row) { return ({codex:'Codex',claude:'Claude',hermes:'Hermes',pi:'Pi',opencode:'OpenCode'})[row.agent] || row.agent || 'Agent'; }
+// Marks beside names: brand marks vendored in web/icons (see the notice there), a stand-in glyph for Hermes which has none.
+const AGENT_MARKS = {claude:'claude',codex:'openai',hermes:'send',pi:'pi',opencode:'opencode'};
+// Decorative, so the name beside it stays the thing read out; an agent we do not know keeps the plain dot.
+function agentMark(row) {
+  const mark = AGENT_MARKS[row.agent];
+  if (!mark) return node('span','agent-dot');
+  const icon = node('span','agent-mark mark-'+mark);
+  icon.setAttribute('aria-hidden','true');
+  return icon;
+}
 function hostName(row) { return row.machine || 'Host not reported'; }
 const HOST_KINDS = ['laptop', 'desktop', 'server'];
 const INPUT_AGENTS = ['claude','codex','hermes','pi','opencode'];
@@ -520,7 +532,7 @@ function changesLine(changes) {
 function card(row, grouped=false) {
   const button = node('button','session-card '+agentClass(row)); button.type='button'; button.dataset.sessionKey=key(row);
   const top=node('div','card-top'), identity=node('h2','agent-identity');
-  identity.append(node('span','agent-label',agentName(row)),node('span','on-label',' on '),node('span','host-name',hostName(row)));
+  identity.append(agentMark(row),node('span','agent-label',agentName(row)),node('span','on-label',' on '),node('span','host-name',hostName(row)));
   top.append(identity);
   const activity=row.activity_at ?? row.updated_at;
   const time=node('time','card-time',relative(activity)); time.dataset.at=activity; time.title='Last activity: '+new Date(activity*1000).toLocaleString()+' · Last report: '+new Date(row.updated_at*1000).toLocaleString();
@@ -692,7 +704,7 @@ function eventRow(event) {
   const item=node('article','event '+agentClass(identity)), time=node('time','event-time',clock(event.at)), track=node('div','event-track');
   time.title=new Date(event.at*1000).toLocaleString(); track.append(node('i','status-dot '+eventTone(event)));
   const content=node('div','event-content'), heading=node('div','event-heading');
-  const actor=node('span','event-actor');actor.append(node('span','agent-label',agentName(identity)),node('span','on-label',' on '),node('span','event-host',hostName(session || event.data)));
+  const actor=node('span','event-actor');actor.append(agentMark(identity),node('span','agent-label',agentName(identity)),node('span','on-label',' on '),node('span','event-host',hostName(session || event.data)));
   heading.append(actor,node('span','project-name',event.data.project || session?.project || event.data.topic || session?.topic || 'No project'));
   heading.append(node('span','event-kind',eventKind(event).replaceAll('_',' ')));
   const button=node('button','event-detail',eventText(event)); button.type='button'; button.addEventListener('click',()=>openSession(event));
@@ -724,7 +736,7 @@ function liveRow(row, tone) {
   const button=node('button','live-row '+tone+' '+agentClass(row));button.type='button';button.dataset.sessionKey=key(row);
   const title=workTitle(row), said=tone==='working' && row.step || tone!=='working' && saying(row)!=='awaiting input' && saying(row) || title;
   const meta=node('span','live-meta');
-  meta.append(node('span','agent-label',agentName(row)),document.createTextNode(' on '+hostName(row)));
+  meta.append(agentMark(row),node('span','agent-label',agentName(row)),document.createTextNode(' on '+hostName(row)));
   for (const part of [row.project || row.topic, said!==title && title!==(row.project || row.topic) ? title : '']) if (part) meta.append(node('span','live-part',part));
   button.append(node('i','status-dot '+(tone==='asks' ? 'waiting' : tone)),node('span','live-said',said),ago(row.activity_at ?? row.updated_at,'live-time'),meta);
   button.addEventListener('click',()=>openSession(row));
@@ -973,7 +985,7 @@ function hostGroups(rows, startable=[]) {
       // Ended work steps back, unless it is what was asked for.
       const searching=state.filter || $('search').value.trim(), current=row=>searching || row.needs_you || ACTIVE.includes(row.effective_state);
       const shown=items.sort(sessionOrder).filter(current), ended=items.filter(row=>!current(row)), id='ended-'+host+'/'+name;
-      const label=node('div','agent-group-heading');label.append(node('span','agent-dot'),node('h3','',name),node('span','agent-count',shown.length ? items.length : ended.length+' ended'));
+      const label=node('div','agent-group-heading');label.append(agentMark(items[0]),node('h3','',name),node('span','agent-count',shown.length ? items.length : ended.length+' ended'));
       const gist=digest?.headline ? node('p','agent-digest',digest.headline) : '';
       const group=shown.length ? node('section','agent-group '+agentClass(items[0])) : fold(id,'','agent-group quiet '+agentClass(items[0]));
       if (shown.length) {
