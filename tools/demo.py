@@ -60,9 +60,8 @@ CHANGES = {'Add offline sync to the field app': (612, 148, 14, 3, 2, {'TypeScrip
 # What Axon would have written of each session, had a model been configured to read its status lines.
 SENTENCES = {
     'Add offline sync to the field app': [
-        'Put surveys on the phone so they survive a dead signal, with a queue that retries on its own.',
-        'Tested it by switching the network off, so the sync path is proven rather than assumed.',
-        'It needs you to choose what wins when two phones disagree: keep the newest edit, or ask.'],
+        'Surveys now save locally and sync automatically when the connection returns.',
+        'Tested the retry queue with the network switched off.'],
     'Speed up the species search': [
         'Measured where a species search spent its time, then indexed common names.',
         'Search now answers in about 40 ms, down from nearly a second.'],
@@ -73,11 +72,9 @@ SENTENCES = {
         'Reads sunset times from the almanac file and fades the porch lights over ten minutes instead of switching them.',
         'The fade is written; it has not been seen running yet.'],
     'Fix the flickering hallway sensor': [
-        'The hallway sensor was reporting twice a second; that is fixed, with a test to keep it fixed.',
-        'It is waiting for you to say whether to deploy it.'],
+        'Fixed the duplicate sensor reports that caused the flicker and added a regression test.'],
     'Write the printing guide': [
-        'Wrote the paperboat printing guide, including six folding diagrams.',
-        'It is waiting for you to look at the diagrams.'],
+        'Wrote the paperboat printing guide, including six folding diagrams.'],
     'Review the photo upload change': [
         'Reviewed the photo upload change and found one missing size limit.',
         'Nothing was changed in the checkout: the review is the whole of it.'],

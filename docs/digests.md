@@ -26,8 +26,7 @@ variables `AXON_SUMMARY_URL`, `AXON_SUMMARY_MODEL` and `AXON_SUMMARY_KEY_FILE` d
              "sessions": 2, "live": 1, "last_activity": 1790000000.0, "written_at": 1790000100.0}],
  "sessions": [{"source": "claude-studio", "session": "0ff0130bdee643a9f2148c32", "machine": "studio",
                "agent": "claude", "project": "axon", "state": "waiting for an answer",
-               "sentences": ["Replaced the parser and its tests.",
-                             "It needs you to pick a release date."],
+               "sentences": ["Replaced the parser and its tests."], "stale": false,
                "sessions": 1, "live": 0, "last_activity": 1790000000.0, "written_at": 1790000100.0}]}
 ```
 
@@ -35,7 +34,7 @@ Most recently active first. `live` counts sessions working, waiting or blocked n
 1 to 5 bullets; one that starts with `Needs you:` asks for a decision. `headline` can be empty.
 A session carries 1 to 2 `sentences` instead of bullets, and `state`, which reads
 `waiting for an answer` when the owner owes one — the only state that asks anything of them.
-The dashboard shows the latest status when the summary is missing or its inputs have changed (`stale`).
+The dashboard displays the current question or blocker separately and shows the latest status when the summary is missing or its inputs have changed (`stale`).
 Names, counts and hidden projects are current on every read; the words are as of `written_at`.
 Like the other read routes, `/digests` needs no token, so anyone who can reach the server or
 the broker can read it.

@@ -38,8 +38,8 @@
 <footer><span id="footer-note">Agent-reported activity. Completion requires an explicit outcome and evidence.</span><span>AXON / JOURNAL</span></footer>
 </main>
 <dialog id="session-dialog" aria-labelledby="detail-title">
- <div class="detail-top"><span class="eyebrow">SESSION / DETAIL</span><button id="close-detail" class="icon-button" aria-label="Close session details">×</button></div>
- <div id="detail-content"><h2 id="detail-title">Loading session…</h2></div>
+ <div class="detail-top"><div id="detail-identity">Session</div><button id="close-detail" class="icon-button" aria-label="Close session details">×</button></div>
+ <div id="detail-content" tabindex="0" role="region" aria-labelledby="detail-title"><h2 id="detail-title">Loading session…</h2></div>
  <section id="session-input" class="session-input" aria-label="Message this session" hidden>
   <p id="input-note" class="input-note"></p>
   <form id="message-form" class="message-form"><textarea id="message-text" rows="1" maxlength="4000" placeholder="Message this session…" aria-label="Message"></textarea><button id="message-send" class="send-button" type="submit">Send</button><span id="message-status" role="status"></span></form>

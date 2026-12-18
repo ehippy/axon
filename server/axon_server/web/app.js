@@ -516,19 +516,19 @@ function mediaView(container) {
 function changesShown(changes) {
   return !!changes && (changes.added || changes.removed || changes.files || changes.commits || changes.uncommitted);
 }
-function changesText(changes, full=false) {
+function changesText(changes, full=false, showLanguages=true) {
   const out=node('span','churn'), parts=[count(changes.files||0,'file')];
   out.append(node('span','churn-added','+'+tokenCount(changes.added||0)),' ',node('span','churn-removed','−'+tokenCount(changes.removed||0)));
   if (changes.commits) parts.push(count(changes.commits,'commit'));
   if (changes.uncommitted) parts.push(changes.uncommitted+' uncommitted');
   const languages=Object.entries(changes.languages||{});
-  if (languages.length) parts.push(full ? languages.map(([name,n])=>name+' '+tokenCount(n)).join(', ') : languages.slice(0,2).map(([name])=>name).join(', '));
+  if (showLanguages && languages.length) parts.push(full ? languages.map(([name,n])=>name+' '+tokenCount(n)).join(', ') : languages.slice(0,2).map(([name])=>name).join(', '));
   out.append(' · '+parts.join(' · '));
   return out;
 }
-function changesLine(changes) {
+function changesLine(changes, showLanguages=true) {
   if (!changesShown(changes)) return null;
-  const line=node('p','card-changes'+(changes.shared?' shared':''));line.append(changesText(changes));
+  const line=node('p','card-changes'+(changes.shared?' shared':''));line.append(changesText(changes,false,showLanguages));
   line.title=(changes.shared ? 'Changes in a folder another session also works in, so they include its work. ' : 'Changed in its git checkout since Axon first saw this session. ')
     +'Lockfiles, vendored and generated files are left out.';
   return line;
@@ -1172,12 +1172,12 @@ function chatLog(row) {
   const spoken=state.detailTranscript.length>0;
   const items=[...state.detailEvents.map(event=>({at:event.at,event})),...state.detailMessages.filter(message=>message.at>=oldest).map(message=>({at:message.at,message})),
     ...state.detailTranscript.filter(entry=>entry.at>=oldest).map(entry=>({at:entry.at,said:entry})),
-    ...state.detailMedia.filter(item=>item.at>=oldest).map(item=>({at:item.at,media:item}))].sort((a,b)=>a.at-b.at);
+    ...state.detailMedia.filter(item=>spoken && item.at>=oldest).map(item=>({at:item.at,media:item}))].sort((a,b)=>a.at-b.at);
   if (!items.length) log.append(node('p','chat-empty','No retained activity for this session yet.'));
   let day='', sender='', line='';
   for (const item of items) {
     if (date(item.at)!==day) {day=date(item.at);sender='';line='';log.append(node('div','chat-day',day));}
-    if (item.event && spoken) {
+    if (item.event && spoken && !$('raw-events').checked) {
       // Status lines belong between the messages, but a line repeated, or one that only says the session
       // is still running, is the noise that buries the exchange. The first of a pair carries the dot colour.
       const said=statusWords(item.event);
@@ -1190,31 +1190,48 @@ function chatLog(row) {
   }
   return log;
 }
-function summarySection(row, digest) {
-  const latest=row.needs_you ? row.step : row.blocker || row.outcome || row.step;
+function detailOverview(row, digest) {
+  const identity=$('detail-identity');
+  identity.className=agentClass(row);
+  identity.replaceChildren(agentMark(row),node('strong','agent-label',agentName(row)),
+    node('span','detail-host','on '+hostName(row)),status(row.effective_state));
+  const box=node('header','detail-overview'), meta=node('div','detail-context');
+  if (row.project || row.topic) meta.append(node('strong','',row.project || row.topic));
+  if (row.updated_at) meta.append(ago(row.updated_at,'detail-age'));
+  const title=node('h2','',workTitle(row));title.id='detail-title';
+  box.append(meta,title);
+
+  // Keep the actual request separate from generated prose, even while a digest is pending.
+  const request=row.needs_you ? row.step || row.blocker || 'Waiting for a reply.' : row.blocker;
+  const latest=row.outcome || (!request && row.step);
   const text=digest?.sentences.join(' ') || latest;
-  if (!text || text===workTitle(row)) return null;
-  const box=node('section','detail-section session-summary');
-  const label=digest ? 'Summary' : row.needs_you ? 'Needs you' : row.blocker ? 'Blocked' : row.outcome ? 'Outcome' : 'Latest update';
-  box.append(node('h3','',label),node('p','',text));
-  if (digest) box.title='Summarized from reported activity, excluding conversation text.';
+  if (text && text!==title.textContent && text!==request) {
+    const summary=detailSection(digest ? 'Summary' : row.outcome ? 'Outcome' : 'Latest update',text);
+    summary.classList.add('session-summary');
+    if (digest) summary.title='Summarized from reported activity, excluding conversation text.';
+    box.append(summary);
+  }
+  if (request && request!==title.textContent) {
+    const callout=detailSection(row.needs_you ? 'Needs your input' : 'Blocked',request);
+    callout.classList.add('detail-request',row.needs_you ? 'question' : 'blocked');
+    box.append(callout);
+  }
+  const hint=box.querySelector('.detail-request') || box;
+  if (row.watched && !takesInput(row) && ACTIVE.concat('lost_contact').includes(row.effective_state))
+    hint.append(node('p','reply-hint','Reply in '+agentName(row)+' on '+hostName(row)+'.'));
+  if (listeningLeft(row)) hint.append(node('p','reply-hint','Listening for input · '+duration(listeningLeft(row))+' left'));
+  const changes=changesLine(row.changes,false);
+  if (changes) box.append(changes);
   return box;
 }
-// What a session has that a person can look at, stated before what it said and listed in one place.
 function visualSection(row) {
-  const shots=state.detailMedia, links=row.evidence||[], spoken=state.detailTranscript.length;
-  const bits=[];
-  if (shots.length) bits.push(count(shots.length,'picture','pictures'));
-  if (links.length) bits.push(count(links.length,'link'));
-  if (spoken) bits.push('its exchange');
-  const box=node('section','detail-section');
-  box.append(node('h3','','What there is to see'));
-  box.append(node('p','visual-count',bits.join(' · ')));
-  // The exchange shows the pictures and links where they were produced, so the tiles only go where
-  // there is no exchange to read; twice on screen is how a reader stops looking at either.
-  if (spoken) return box;
-  if (shots.length) { const grid=node('div','visual-grid');shots.forEach(item=>grid.append(visualTile(item)));box.append(grid); }
-  if (links.length) box.append(evidence(links));
+  const shots=state.detailTranscript.length ? [] : state.detailMedia, links=row.evidence||[];
+  const box=node('section','detail-section attachments');
+  if (shots.length) {
+    box.append(node('h3','',count(shots.length,'picture','pictures')));
+    const grid=node('div','visual-grid');shots.forEach(item=>grid.append(visualTile(item)));box.append(grid);
+  }
+  if (links.length) box.append(node('h3','','Evidence'),evidence(links));
   return box;
 }
 function visualTile(item) {
@@ -1235,30 +1252,35 @@ function lineSection(row, open) {
     const li=node('li');li.append(node('span','',text),ago(event.at,'line-time'));shown.push(li);
   }
   shown.forEach(li=>list.append(li));
-  const box=fold('detail-lines','Every status line'+(shown.length?' ('+shown.length+')':''),'',open);
-  if (state.detailMore) { const older=node('button','load-more','Load earlier activity');older.addEventListener('click',()=>loadDetail(true));box.append(older); }
-  if (!shown.length) box.append(node('p','chat-empty','It never said what it was doing.')); else box.append(list);
+  const box=fold('detail-lines-'+key(row),'Activity'+(shown.length?' · '+shown.length:''),'detail-fold',open);
+  if (!shown.length && !state.detailMore) return null;
+  box.append(list);
+  if (state.detailMore) {
+    const older=node('button','load-more','Load earlier activity');
+    older.addEventListener('click',()=>loadDetail(true));box.append(older);
+  }
   return box;
 }
 function renderDetail(row) {
-  const content=$('detail-content'), top=content.scrollTop, fromBottom=content.scrollHeight-top-content.clientHeight;content.replaceChildren();
-  const title=node('h2','',workTitle(row));title.id='detail-title';content.append(title);
-  const digest=sessionDigest(row), summary=summarySection(row,digest);
-  if (summary) content.append(summary);
-  if (digest && row.needs_you && row.step && row.step!==workTitle(row) && !summary?.textContent.includes(row.step))
-    content.append(node('p','detail-step asks',row.step));
-  const statusBox=node('div','detail-status');statusBox.append(status(row.effective_state || 'lost_contact'));
-  if (listeningLeft(row)) statusBox.append(node('span','listening-label','Listening for input · '+duration(listeningLeft(row))+' left'));
-  content.append(statusBox);
+  const content=$('detail-content'), top=content.scrollTop, fromBottom=content.scrollHeight-top-content.clientHeight;
+  const focused=content.contains(document.activeElement) && document.activeElement.id;
+  content.replaceChildren();
+  const digest=sessionDigest(row);
+  content.append(detailOverview(row,digest));
+  if (row.evidence?.length || (state.detailMedia.length && !state.detailTranscript.length)) content.append(visualSection(row));
+  const info=fold('detail-info-'+key(row),'Session details','detail-fold');
   const facts=node('dl','detail-facts');
   for (const [label,value] of [['Host',row.machine],['Project',row.project],['Agent',row.agent],['Source',row.source],['Session',row.session],['Branch',row.branch],['Tokens',sessionTokens(row.tokens)?.long],['Changes',changesShown(row.changes) ? changesText(row.changes,true) : null],['Updated',row.updated_at ? new Date(row.updated_at*1000).toLocaleString() : null]]) {
     if (value instanceof Node) { const dd=node('dd');dd.append(value);if(label==='Changes' && row.changes.shared)dd.append(' (shared folder)');facts.append(node('dt','',label),dd); }
     else if (value) facts.append(node('dt','',label),node('dd','',value));
   }
-  content.append(facts);
-  if (row.watched && !takesInput(row) && ACTIVE.concat('lost_contact').includes(row.effective_state)) content.append(node('p','project-meta','Reply in '+agentName(row)+' on '+hostName(row)+'.'));
+  info.querySelector('summary').id='detail-info-toggle';
+  info.append(facts);
+  if (row.needs_you && row.blocker && row.step && row.blocker!==row.step) info.append(detailSection('Blocker',row.blocker));
+  if (row.outcome && digest && !digest.sentences.includes(row.outcome)) info.append(detailSection('Reported outcome',row.outcome));
+  if (row.previous_outcome) info.append(detailSection('Previous outcome (superseded)',row.previous_outcome));
   if (takesInput(row)) {
-    const label=node('label','wake-setting'), choice=node('input');choice.type='checkbox';choice.checked=!!row.wake;
+    const label=node('label','wake-setting'), choice=node('input');choice.type='checkbox';choice.id='detail-wake';choice.checked=!!row.wake;
     label.append(choice,document.createTextNode(' Allow dashboard messages to wake this session'));
     const help=node('p','project-meta',hostResumes(row) ? hostName(row)+' resumes this session for a message even after it has ended.'
       : 'Requires host wake support. Messages stay queued until a delivery path accepts them.');
@@ -1273,24 +1295,32 @@ function renderDetail(row) {
       } catch(error){choice.checked=!enabled;help.textContent=error.message;}
       finally{choice.disabled=false;}
     });
-    content.append(label,help);
+    info.append(label,help);
   }
   if (row.parent && row.parent.includes('/')) {
     const index=row.parent.indexOf('/'), parent=node('button','text-button','Open parent session ↗');
-    parent.addEventListener('click',()=>openSession({source:row.parent.slice(0,index),session:row.parent.slice(index+1)}));content.append(parent);
+    parent.addEventListener('click',()=>openSession({source:row.parent.slice(0,index),session:row.parent.slice(index+1)}));info.append(parent);
   }
-  if (state.detailMedia.length || row.evidence?.length || state.detailTranscript.length) content.append(visualSection(row));
-  for (const [label,value] of [['Blocker',row.blocker],['Outcome',row.outcome],['Previous outcome (superseded)',row.previous_outcome]]) if (value && value!==workTitle(row) && value!==summary?.querySelector('p').textContent) content.append(detailSection(label,value));
-  const rawLabel=node('label','check-label'),raw=node('input');raw.type='checkbox';raw.checked=$('raw-events').checked;
-  rawLabel.append(raw,document.createTextNode('Include lifecycle details'));content.append(rawLabel);
+  content.append(info);
+  const rawLabel=node('label','check-label'),raw=node('input');raw.type='checkbox';raw.id='detail-raw';raw.checked=$('raw-events').checked;
+  rawLabel.append(raw,document.createTextNode('Include lifecycle events in activity'));info.append(rawLabel);
   raw.addEventListener('change',()=>{$('raw-events').checked=raw.checked;state.detailEvents=[];state.detailRendered=null;loadDetail(false);});
-  // With the exchange itself shared, the status lines belong between the messages; without it they would
-  // be the whole view, so they fold away behind the sentences written from them.
-  content.append(state.detailTranscript.length ? chatLog(row) : lineSection(row,!digest));
+  if (state.detailTranscript.length || state.detailMessages.length || raw.checked) {
+    const heading=node('h3','log-heading',state.detailTranscript.length || state.detailMessages.length ? 'Conversation' : 'Activity');
+    const latest=node('button','text-button','Jump to latest ↓');
+    latest.id='detail-latest';
+    latest.addEventListener('click',()=>{content.scrollTop=content.scrollHeight;content.focus({preventScroll:true});});
+    heading.append(latest);
+    content.append(heading,chatLog(row));
+  } else {
+    const lines=lineSection(row,!digest);
+    if (lines) {lines.querySelector('summary').id='detail-lines-toggle';content.append(lines);}
+  }
+  if (focused) $(focused)?.focus({preventScroll:true});
   // Follow the conversation from the bottom, but leave a reader who scrolled up where they are.
   if (state.detailScroll==='top') content.scrollTop=0;
-  else if (state.detailScroll==='older') content.scrollTop=content.scrollHeight-content.clientHeight-fromBottom;
-  else if (state.detailScroll==='bottom' || (top>0 && fromBottom<80)) content.scrollTop=content.scrollHeight;
+  else if (state.detailScroll==='older' && content.querySelector('.chat-log')) content.scrollTop=content.scrollHeight-content.clientHeight-fromBottom;
+  else if (state.detailScroll==='bottom' || (top>0 && fromBottom<80 && content.querySelector('.chat-log'))) content.scrollTop=content.scrollHeight;
   else content.scrollTop=top;
 }
 function growComposer() { const text=$('message-text');text.style.height='auto';if (text.scrollHeight) text.style.height=text.scrollHeight+2+'px'; }
@@ -1298,7 +1328,8 @@ async function openSession(row) {
   state.detailScroll='top';
   state.selected={source:row.source,session:row.session};state.detailEvents=[];state.detailBefore=null;state.detailMore=false;state.detailRendered='';state.detailMessages=[];state.detailTranscript=[];state.detailMedia=[];
   $('message-text').value=restoredDraft && key(restoredDraft)===key(row) ? restoredDraft.text : '';restoredDraft=null;$('message-status').textContent='';$('session-input').hidden=true;
-  $('detail-content').replaceChildren(node('h2','','Loading session…'));
+  $('detail-identity').textContent='Session';
+  const loading=node('h2','','Loading session…');loading.id='detail-title';$('detail-content').replaceChildren(loading);
   if (!$('session-dialog').open) $('session-dialog').showModal();
   growComposer();route();await loadDetail(false);
 }
@@ -1324,7 +1355,9 @@ async function loadDetail(older) {
     state.detailScroll='';
   } catch (error) {
     if (request!==state.detailRequest) return;
-    $('detail-content').replaceChildren(node('h2','','Could not load this session'),node('p','detail-error',error.message));
+    const title=node('h2','','Could not load this session');title.id='detail-title';
+    $('detail-content').replaceChildren(title,node('p','detail-error',error.message));
+    state.detailRendered=null;
   }
 }
 function sessionPath(row) { return '/sessions/'+encodeURIComponent(row.source)+'/'+encodeURIComponent(row.session); }
@@ -1369,7 +1402,10 @@ $('clear-state').addEventListener('click',()=>{state.filter='';route();render();
 $('resume-live').addEventListener('click',()=>{state.events=[];refresh();});
 $('load-more').addEventListener('click',loadMore);
 $('close-detail').addEventListener('click',()=>$('session-dialog').close());
-$('session-dialog').addEventListener('close',()=>{state.selected=null;++state.detailRequest;route();});
+$('session-dialog').addEventListener('close',event=>{
+  if (event.currentTarget.open) return; // A new session opened before the queued close event ran.
+  state.selected=null;++state.detailRequest;route();
+});
 $('session-dialog').addEventListener('click',event=>{if(event.target===$('session-dialog') && event.clientX<$('session-dialog').getBoundingClientRect().left) $('session-dialog').close();});
 function readRoute() {
   const params=new URLSearchParams(location.hash.slice(1));
