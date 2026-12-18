@@ -103,11 +103,15 @@ the loopback API should use a secured tunnel; reads have no authentication.
 ## Browser UI
 
 Open `http://127.0.0.1:8510/` on the server, or forward that loopback port over
-SSH and open the forwarded local address. It opens on **Today**: first the sessions
-that asked you something, then what is being worked on, then what each project
-received in the last 24 hours, with agents' work outside any project beside it. The
-questions need the watcher's [summaries](../watcher/README.md#summaries) and the
-bullets need [digests](digests.md); without them Today goes by session titles. A
+SSH and open the forwarded local address. **Today** groups sessions from the last
+24 hours. Select a count to see the matching sessions. Each session counts once.
+Questions take priority over other states. Waiting means no reply is requested.
+Inactive includes stopped, interrupted and exited sessions and those that lost contact.
+
+Expand the session count beneath a project recap to inspect the underlying work.
+The questions use the watcher's [summaries](../watcher/README.md#summaries).
+Project recaps use [digests](digests.md). When you filter by host, agent or search
+term, Today shows matching session titles in place of project-wide recaps. A
 question can also go to a mirror or a phone ([notifications](notifications.md)). It stays until it is answered, the session closes or is archived, or a day passes.
 
 Beside it are the board, a filterable event timeline with the sessions' status lines,
