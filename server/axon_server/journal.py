@@ -112,7 +112,7 @@ START_LIMIT = 64
 
 # Icons the dashboard masks names with: host kinds and the chat control, then agent marks keyed by AGENT_MARKS in app.js.
 UI_ICONS = ('laptop', 'pc-display', 'hdd-rack', 'chat-dots',
-            'claude', 'openai', 'send', 'pi', 'opencode')
+            'claude', 'openai', 'pi', 'opencode')
 
 WEB_ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
                           '/ui/app.css': ('app.css', 'text/css; charset=utf-8'),
