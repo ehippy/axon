@@ -139,6 +139,15 @@ body[data-view=today] .horizon-filter{display:none}
 .session-card.asks{border-color:#5d4e2c}.asks-label{font:500 10px var(--mono);color:var(--amber)}
 .project-digest{margin:0 0 16px}
 .detail-step{font-size:15px;line-height:1.5;color:var(--muted);margin:8px 0 0}.detail-step.asks{color:var(--amber)}
+.summary-none{font-size:12px!important;color:var(--dim)}
+.visual-count{font:9px var(--mono);letter-spacing:1.2px;color:var(--accent)}
+.visual-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:12px;margin-top:12px}
+.visual-tile{margin:0;border:1px solid var(--edge);border-radius:7px;background:var(--panel);overflow:hidden;min-width:0}
+.visual-open{display:block;background:#0d0f0e;aspect-ratio:4/3;overflow:hidden}.visual-open .media-thumb{display:block;width:100%;height:100%;object-fit:contain}.visual-open .media-file{height:100%}
+.visual-caption{display:flex;align-items:baseline;gap:8px;padding:7px 9px;font-size:11px;color:var(--muted)}.visual-caption span:first-child{min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-wrap:pretty}
+.visual-time{font:9px var(--mono);color:var(--dim);margin-left:auto;flex:none}
+.line-list{list-style:none;margin:2px 0 0;padding:0;border-left:2px solid var(--edge)}.line-list li{padding:7px 0 7px 12px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.line-time{display:block;font:9px var(--mono);color:var(--dim);margin-top:3px}
 
 .card-changes{font:11px/1.5 var(--mono);color:var(--muted);margin:-8px 0 14px;overflow-wrap:anywhere}.session-tokens{font:9px var(--mono);color:var(--muted);white-space:nowrap}.churn-added{color:var(--green)}.churn-removed{color:var(--red)}.card-changes.shared::after{content:' · shared folder';color:var(--dim)}
 .card-media{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:4px 0 12px;max-width:540px}.card-tile{position:relative;aspect-ratio:1;border-radius:6px;overflow:hidden;border:1px solid var(--edge);background:#0d0f0e}.card-thumb{display:block;width:100%;height:100%;object-fit:cover}.card-tile .media-file{min-height:0;padding:6px;align-items:center;font-size:10px}.card-tile .media-file span{display:none}.card-tile.more .card-thumb{opacity:.35}.media-count{position:absolute;inset:0;display:grid;place-items:center;font:13px var(--mono);color:var(--text)}
