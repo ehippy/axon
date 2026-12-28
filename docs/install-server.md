@@ -291,6 +291,16 @@ with anything other than usable metrics is Offline, not a row of zeros. Load sta
 aggregate: it cannot say which of Hermes, Pi or OpenCode caused it. See the reporter
 [inference collectors](../packages/python/axon_reporter/README.md#shared-inference-servers).
 
+## Tailscale devices
+
+Start the server with `--tailnet` (or `AXON_TAILNET=1`) to list the devices on this
+host's tailnet at `GET /tailnet`: each one's `name`, `os`, `online` and `last_seen`
+(epoch seconds, null while online). It runs `tailscale status --json` as the server's
+own user, at most every ten seconds, and never passes on addresses, keys, owners or
+traffic. Like the other read routes it needs no token, so anyone who can reach the
+server can read the names; that is why it is off by default. `404` means it is off,
+`503` that Tailscale did not answer.
+
 ## Work status and session history
 
 The board groups sessions by host, then agent, and defaults to the last hour.
