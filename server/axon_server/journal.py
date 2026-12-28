@@ -30,6 +30,7 @@ from axon_protocol.resources import parse_inference_metrics, validate_resource
 from axon_server.digest import Digests
 from axon_server.notify import Notifier, targets
 from axon_server.projects import ProjectStore
+from axon_server.tailnet import Tailnet
 
 # How long an auto-approved permission prompt stays invisible before the board admits
 # the session may actually be stuck (#26: auto-approvals resolved in 20-40s, human gates wait indefinitely).
@@ -1099,7 +1100,7 @@ def request_update(root):
     return update_status(root)
 
 
-def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_url=None, inference=(), allow_legacy_claims=False, digests=None):
+def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_url=None, inference=(), allow_legacy_claims=False, digests=None, tailnet=None):
     revision = server_revision()
     digests = digests or Digests(journal)
     class Handler(BaseHTTPRequestHandler):
@@ -1150,6 +1151,11 @@ def handler(journal, web=True, token=None, stop=None, updater=None, prometheus_u
                     data = {'jobs': journal.jobs(job_route[2])}
                 elif url.path == '/digests':
                     data = digests.view()
+                elif url.path == '/tailnet' and tailnet:
+                    found = tailnet.view()
+                    if found is None:
+                        self.send_error(503, 'Tailscale unavailable'); return
+                    data = {'devices': found}
                 elif url.path == '/projects':
                     data = {'projects': journal.projects(float(filters['since']) if 'since' in filters else None)}
                 elif url.path.startswith('/projects/'):
@@ -1758,6 +1764,8 @@ def main():
                    help='How long a question may wait before it is sent (default 120)')
     p.add_argument('--notify-page', default=os.environ.get('AXON_NOTIFY_PAGE'), metavar='URL',
                    help="This page's address as the phone reaches it, for a link in ntfy messages")
+    p.add_argument('--tailnet', action='store_true', default=os.environ.get('AXON_TAILNET') == '1',
+                   help="List this host's Tailscale devices (name, system, online) at GET /tailnet; off by default")
     p.add_argument('--updater', type=Path, default=os.environ.get('AXON_UPDATER_ROOT'),
                    help='Deploy root kept by axon_update.py; enables GET /update and token-protected POST /update')
     args = p.parse_args()
@@ -1813,7 +1821,7 @@ def main():
         logging.info('Questions go to %s after %g seconds', ', '.join(kind for kind, _, _ in notify), args.notify_after)
     server = ThreadingHTTPServer((args.listen, args.port), handler(journal, web=not args.no_web, token=token, stop=stop, updater=args.updater,
         prometheus_url=args.prometheus, inference=inference, allow_legacy_claims=args.allow_legacy_claims and not args.require_host_credentials,
-        digests=digests))
+        digests=digests, tailnet=Tailnet() if args.tailnet else None))
     def shutdown(*_):
         stop.set()
         journal.changed()  # release open streams
