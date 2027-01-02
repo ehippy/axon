@@ -107,6 +107,7 @@ class ProjectStore:
             group['last_activity']=max(group['last_activity'],activity.get((session['source'],session['session']),session['updated_at']))
             if session.get('machine'):
                 group['hosts'].setdefault(session['machine'],{'machine':session['machine'],'checkouts':[],'allowed_agents':[]})
+        usage=self.session_usage(since)
         for key,group in groups.items():
             override=overrides.get(key,{})
             group['name']=override.get('name') or names.get(key) or group['name']
@@ -119,9 +120,8 @@ class ProjectStore:
                     group['hosts'].setdefault(machine,{'machine':machine,'checkouts':[],'allowed_agents':[]})['allowed_agents']=agents
             group['hosts']=list(group['hosts'].values())
             group['sessions'].sort(key=lambda s:(s['effective_state'] not in ('working','waiting','blocked'),-s['updated_at']))
-            keys={(s['source'],s['session']) for s in group['sessions']}
-            usage=self.token_usage(since,session_keys=keys)
-            group['tokens']={field:sum(entry[field] for entry in usage.values()) for field in ('input','cached','output','sessions')}
+            spent=[usage[k][1] for s in group['sessions'] if (k:=(s['source'],s['session'])) in usage]
+            group['tokens']={**{field:sum(entry[field] for entry in spent) for field in ('input','cached','output')},'sessions':len(spent)}
         return sorted(groups.values(),key=lambda group:(-group['last_activity'],group['name']))
 
     def update_project(self, key, patch):
