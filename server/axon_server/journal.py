@@ -483,8 +483,19 @@ class Journal(ProjectStore):
                 rows.append({'provider':provider,'account':'primary','observed_at':None,'windows':[]})
         return rows
 
-    def token_usage(self, since, session_keys=None):
-        """Tokens each agent sent and received since a time, from per-session running totals.
+    def token_usage(self, since):
+        """Tokens each agent sent and received since a time."""
+        usage = {}
+        for agent, spent in self.session_usage(since).values():
+            total = usage.setdefault(agent, {'input': 0, 'cached': 0, 'output': 0, 'sessions': 0})
+            for key, value in spent.items():
+                total[key] += value
+            total['sessions'] += 1
+        return usage
+
+    def session_usage(self, since):
+        """{(source, session): (agent, tokens since a time)}, from per-session running totals.
+        This scans the period's events, so ask once and group the answer.
         A session already under way before the period with no earlier count is measured from its
         first count inside the period, so turning reporting on never dumps a whole session into it."""
         with self.connect() as db:
@@ -492,8 +503,6 @@ class Journal(ProjectStore):
                 WHERE at>=? AND payload LIKE '%"tokens"%'""", (since,)).fetchall()
             rows = []
             for source, session in counted:
-                if session_keys is not None and (source,session) not in session_keys:
-                    continue
                 agent = db.execute("SELECT json_extract(payload,'$.agent') FROM sessions WHERE source=? AND session=?", (source, session)).fetchone()
                 began = db.execute('SELECT MIN(at) FROM events WHERE source=? AND session=?', (source, session)).fetchone()[0]
                 for at, tokens in db.execute("""SELECT at, json_extract(payload,'$.data.tokens') FROM events
@@ -513,15 +522,15 @@ class Journal(ProjectStore):
                     entry['base'] = tokens if row['began'] < since else {}
                 entry['last'] = tokens
         usage = {}
-        for entry in sessions.values():
+        for identity, entry in sessions.items():
             if not entry['last'] or not entry['agent']:
                 continue
-            total = usage.setdefault(entry['agent'], {'input': 0, 'cached': 0, 'output': 0, 'sessions': 0})
+            spent = {}
             # A count that went backwards is a restarted transcript; what it shows now is all new.
             for key in ('input', 'cached', 'output'):
                 change = entry['last'][key] - entry['base'].get(key, 0)
-                total[key] += change if change >= 0 else entry['last'][key]
-            total['sessions'] += 1
+                spent[key] = change if change >= 0 else entry['last'][key]
+            usage[identity] = (entry['agent'], spent)
         return usage
 
     def activity_times(self):

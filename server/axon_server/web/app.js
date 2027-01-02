@@ -1176,7 +1176,8 @@ function render() {
       if (day!==next) {day=next;container.append(node('div','day-heading',day));}
       container.append(eventRow(event));
     }
-    if (!state.events.length) container.append(empty('A quiet stretch','No reported events match these filters. Heartbeats are hidden by default.'));
+    if (!state.events.length && state.eventsLoading) container.append(empty('Loading activity…','Fetching reported events.'));
+    else if (!state.events.length) container.append(empty('A quiet stretch','No reported events match these filters. Heartbeats are hidden by default.'));
     $('load-more').hidden=!state.more;
   }
   if (focusedControl) $(focusedControl)?.focus({preventScroll:true});
@@ -1192,7 +1193,7 @@ function timelineParams(extra={}) {
 }
 async function refresh() {
   const request=++state.request;
-  state.refreshing=true;
+  state.refreshing=true;state.refreshAgain=false;
   try {
     const since=$('period').value==='all'?0:Math.floor(Date.now()/1000-Number($('period').value));
     const [sessions, events, resources, hosts, projects, digests, media] = await Promise.all([api('/sessions'),state.view==='timeline' ? api('/events',timelineParams()) : Promise.resolve(null),api('/resources').catch(()=>null),api('/hosts').catch(()=>null),api('/projects',new URLSearchParams({since:String(since)})).catch(()=>null),api('/digests').catch(()=>null),
@@ -1207,7 +1208,7 @@ async function refresh() {
     renderResources(state.resources);
     if (!state.historyAt) loadHistory();
     options('host',state.sessions.map(s=>s.machine),'All hosts'); projectOptions(); options('agent',state.sessions.map(s=>s.agent),'All agents');sizeFilterLabels();
-    if (events) { state.events=events.events;state.before=events.next_before;state.more=events.events.length===PAGE; }
+    if (events) { state.eventsLoading=false;state.events=events.events;state.before=events.next_before;state.more=events.events.length===PAGE; }
     state.synced=Date.now(); $('error').hidden=true; $('sync-dot').classList.remove('offline'); $('sync-status').textContent=state.live ? 'Live' : 'Polling · just synced';
     render(); route();
     if (state.selected) await loadDetail(false);
@@ -1215,7 +1216,19 @@ async function refresh() {
     if (request!==state.request) return;
     $('error').textContent='Connection interrupted. '+error.message+' Showing cached activity where available; retrying automatically.';
     $('error').hidden=false; $('sync-dot').classList.add('offline'); $('sync-status').textContent='Disconnected';
-  } finally { if (request===state.request) state.refreshing=false; }
+  } finally {
+    if (request===state.request) {
+      state.refreshing=false;
+      if (state.refreshAgain) backgroundRefresh();
+    }
+  }
+}
+// Changes that arrive during a refresh share one follow-up: restarting it each time would keep a busy
+// journal from ever finishing one.
+function backgroundRefresh() {
+  if (document.hidden || historyPaused()) return;
+  if (state.refreshing) state.refreshAgain=true;
+  else refresh();
 }
 async function loadMore() {
   $('load-more').disabled=true;
@@ -1449,7 +1462,9 @@ async function openSession(row) {
   state.selected={source:row.source,session:row.session};state.detailEvents=[];state.detailBefore=null;state.detailMore=false;state.detailRendered='';state.detailMessages=[];state.detailTranscript=[];state.detailMedia=[];
   $('message-text').value=restoredDraft && key(restoredDraft)===key(row) ? restoredDraft.text : '';restoredDraft=null;$('message-status').textContent='';$('session-input').hidden=true;
   $('detail-identity').textContent='Session';
-  const loading=node('h2','','Loading session…');loading.id='detail-title';$('detail-content').replaceChildren(loading);
+  const known=sessionOf(row);
+  if (known) { renderDetail(known);state.detailScroll='top'; }
+  else { const loading=node('h2','','Loading session…');loading.id='detail-title';$('detail-content').replaceChildren(loading); }
   if (!$('session-dialog').open) $('session-dialog').showModal();
   growComposer();route();await loadDetail(false);
 }
@@ -1503,7 +1518,12 @@ $('message-form').addEventListener('submit',sendMessage);
 $('message-text').addEventListener('input',growComposer);
 $('message-text').addEventListener('keydown',event=>{if(event.key==='Enter' && !event.shiftKey && !event.isComposing) sendMessage(event);});
 $('token-form').addEventListener('submit',event=>{event.preventDefault();const value=$('token-input').value.trim();if(!value) return;storeToken(value);$('token-input').value='';$('message-status').textContent='';loadDetail(false);});
-function filtersChanged() { state.events=[];state.before=null;route();refresh(); }
+// Answer the click from what is already loaded; the refresh then brings it up to date.
+function filtersChanged() {
+  state.events=[];state.before=null;state.more=false;state.eventsLoading=true;route();
+  if (state.synced) render();
+  refresh();
+}
 $('reset-filters').addEventListener('click',()=>{
   for (const id of ['host','agent','project','search']) $(id).value='';
   state.filter='';state.todayFocus='';state.drilled=false;$('nav-search').open=false;
@@ -1567,7 +1587,7 @@ function connectStream() {
   stream.onerror=()=>{state.live=false;};
   stream.onmessage=()=>{
     clearTimeout(streamTimer);
-    streamTimer=setTimeout(()=>{if (!document.hidden && !historyPaused()) refresh();},150);
+    streamTimer=setTimeout(backgroundRefresh,150);
   };
 }
 document.addEventListener('visibilitychange',()=>{if (!document.hidden) {checkVersion();if (!historyPaused()) refresh();}});

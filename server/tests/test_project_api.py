@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request,urlopen
@@ -48,6 +49,14 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(next(h for h in shared['hosts'] if h['machine']=='host-b')['checkouts'],
                          [{'branch':'feature','worktree':'parallel'}])
         self.assertGreater(shared['last_activity'],0)
+
+    def test_token_usage_is_read_once_however_many_projects(self):
+        for n in range(5):
+            self.event(session=str(n),project_id=str(n)*64,project='p'+str(n),tokens={'input':n+1,'cached':0,'output':1})
+        with patch.object(self.journal,'session_usage',wraps=self.journal.session_usage) as usage:
+            groups=self.journal.projects(since=0)
+        self.assertEqual(usage.call_count,1)
+        self.assertEqual({p['name']:p['tokens']['input'] for p in groups},{'p'+str(n):n+1 for n in range(5)})
 
     def test_legacy_label_joins_the_one_repository_with_that_name(self):
         self.event(project='axon',machine='host-b')
